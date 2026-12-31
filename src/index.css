@@ -1691,3 +1691,86 @@ body,
     box-shadow: none !important;
   }
 }
+
+/* Printable Coach Dossier Sheet */
+.print-only-sheet {
+  display: none;
+}
+
+@media print {
+  .print-only-sheet {
+    display: block;
+    margin-top: 16px;
+    padding: 16px;
+    border-radius: 10px;
+    border: 1px solid rgba(100, 226, 200, 0.35);
+    background: #101520;
+    color: #eef2f8;
+  }
+  .print-sheet-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+    padding-bottom: 12px;
+  }
+  .print-eyebrow {
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    color: #64e2c8;
+    font-weight: 700;
+  }
+  .print-sub {
+    font-size: 12px;
+    color: #a9b4c7;
+    margin-top: 4px;
+  }
+  .print-kpi-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(70px, 1fr));
+    gap: 8px;
+  }
+  .print-kpi {
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    text-align: center;
+  }
+  .print-kpi span {
+    display: block;
+    font-size: 10px;
+    color: #9aa6b8;
+  }
+  .print-kpi strong {
+    font-size: 16px;
+    font-family: var(--font-mono);
+  }
+  .print-grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+  .print-card {
+    padding: 12px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+  .print-card h3 {
+    font-size: 14px;
+    margin-bottom: 8px;
+    color: #64e2c8;
+  }
+  .print-card ul {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    font-size: 12px;
+    line-height: 1.45;
+  }
+}

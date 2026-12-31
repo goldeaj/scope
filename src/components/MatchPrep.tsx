@@ -41,6 +41,27 @@ interface MatchPrepProps {
   selectedPatch: string;
 }
 
+interface ZoneSummary {
+  zone: string;
+  countA: number;
+  countB: number;
+  opsBCount: number;
+  cx: number;
+  cy: number;
+  sx: number;
+  sy: number;
+  topAbilityA: string;
+  topAbilityB: string;
+  topAgentB: string;
+  collisionScore: number;
+}
+
+interface HoveredZone {
+  data: ZoneSummary;
+  xPct: number;
+  yPct: number;
+}
+
 const CANVAS_SIZE = 560;
 
 function formatLabel(slug: string): string {
@@ -88,10 +109,12 @@ export default function MatchPrep({
   selectedPatch,
 }: MatchPrepProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const zoneNodesRef = useRef<ZoneSummary[]>([]);
 
   const [valMaps, setValMaps] = useState<Record<string, ValorantMapMeta>>({});
   const [valAgents, setValAgents] = useState<Record<string, ValorantAgentAssets>>({});
   const [mapImage, setMapImage] = useState<HTMLImageElement | null>(null);
+  const [hoveredZone, setHoveredZone] = useState<HoveredZone | null>(null);
 
   const teams = useMemo(
     () => Array.from(new Set(allCasts.map((c) => c.team))).sort(),
@@ -137,7 +160,7 @@ export default function MatchPrep({
         if (alt) setTeamB(alt);
       }
     }
-  }, [selectedTeam, teams]);
+  }, [selectedTeam, teams, teamB]);
 
   useEffect(() => {
     if (selectedMap !== 'ALL' && mapBounds[selectedMap]) {
@@ -201,56 +224,109 @@ export default function MatchPrep({
     [allOps, teamB, prepMap, sideB, selectedPatch]
   );
 
-  // Compute zone collisions between Team A and Team B
-  const collisionZones = useMemo(() => {
+  const allZoneSummaries = useMemo<ZoneSummary[]>(() => {
     const callouts = activeMapMeta?.callouts ?? [];
-    const mapA = new Map<string, { count: number; sumX: number; sumY: number }>();
-    const mapB = new Map<string, { count: number; sumX: number; sumY: number }>();
+    const mapA = new Map<
+      string,
+      { count: number; sumX: number; sumY: number; abilities: Map<string, number> }
+    >();
+    const mapB = new Map<
+      string,
+      {
+        count: number;
+        sumX: number;
+        sumY: number;
+        abilities: Map<string, number>;
+        agents: Map<string, number>;
+      }
+    >();
+    const opsByZone = new Map<string, number>();
 
     for (const c of castsA) {
       const z = getNearestCallout(c.x, c.y, callouts);
-      const cur = mapA.get(z) ?? { count: 0, sumX: 0, sumY: 0 };
+      const cur = mapA.get(z) ?? { count: 0, sumX: 0, sumY: 0, abilities: new Map() };
       cur.count += 1;
       cur.sumX += c.x;
       cur.sumY += c.y;
+      cur.abilities.set(c.ability, (cur.abilities.get(c.ability) ?? 0) + 1);
       mapA.set(z, cur);
     }
+
     for (const c of castsB) {
       const z = getNearestCallout(c.x, c.y, callouts);
-      const cur = mapB.get(z) ?? { count: 0, sumX: 0, sumY: 0 };
+      const cur = mapB.get(z) ?? {
+        count: 0,
+        sumX: 0,
+        sumY: 0,
+        abilities: new Map(),
+        agents: new Map(),
+      };
       cur.count += 1;
       cur.sumX += c.x;
       cur.sumY += c.y;
+      cur.abilities.set(c.ability, (cur.abilities.get(c.ability) ?? 0) + 1);
+      cur.agents.set(c.agent, (cur.agents.get(c.agent) ?? 0) + 1);
       mapB.set(z, cur);
     }
 
-    const allZones = new Set([...mapA.keys(), ...mapB.keys()]);
-    const rows = Array.from(allZones)
+    for (const o of opsB) {
+      if (o.x === null || o.y === null) continue;
+      const z = getNearestCallout(o.x, o.y, callouts);
+      opsByZone.set(z, (opsByZone.get(z) ?? 0) + 1);
+    }
+
+    const keys = new Set([...mapA.keys(), ...mapB.keys(), ...opsByZone.keys()]);
+    return Array.from(keys)
       .map((zone) => {
         const a = mapA.get(zone);
         const b = mapB.get(zone);
         const countA = a?.count ?? 0;
         const countB = b?.count ?? 0;
+        const opsBCount = opsByZone.get(zone) ?? 0;
         const total = countA + countB;
-        const cx = ((a?.sumX ?? 0) + (b?.sumX ?? 0)) / Math.max(1, total);
-        const cy = ((a?.sumY ?? 0) + (b?.sumY ?? 0)) / Math.max(1, total);
+
+        const cx =
+          total > 0
+            ? ((a?.sumX ?? 0) + (b?.sumX ?? 0)) / total
+            : activeMapMeta?.callouts.find((c) => formatCalloutName(c) === zone)?.location.x ?? 0;
+        const cy =
+          total > 0
+            ? ((a?.sumY ?? 0) + (b?.sumY ?? 0)) / total
+            : activeMapMeta?.callouts.find((c) => formatCalloutName(c) === zone)?.location.y ?? 0;
+
+        const topAbilityA =
+          a ? Array.from(a.abilities.entries()).sort((x, y) => y[1] - x[1])[0]?.[0] ?? '' : '';
+        const topAbilityB =
+          b ? Array.from(b.abilities.entries()).sort((x, y) => y[1] - x[1])[0]?.[0] ?? '' : '';
+        const topAgentB =
+          b ? Array.from(b.agents.entries()).sort((x, y) => y[1] - x[1])[0]?.[0] ?? '' : '';
+
+        const overlap = countA > 0 && countB > 0 ? Math.min(countA, countB) * 2 : 0;
+        const collisionScore = overlap + opsBCount * 3 + total * 0.2;
+
         return {
           zone,
           countA,
           countB,
-          collisionScore: Math.min(countA, countB) * 2 + total * 0.25,
+          opsBCount,
           cx,
           cy,
+          sx: 0,
+          sy: 0,
+          topAbilityA,
+          topAbilityB,
+          topAgentB,
+          collisionScore,
         };
       })
-      .filter((r) => r.countA > 0 && r.countB > 0)
-      .sort((x, y) => y.collisionScore - x.collisionScore)
-      .slice(0, 4);
+      .sort((x, y) => y.collisionScore - x.collisionScore);
+  }, [castsA, castsB, opsB, activeMapMeta]);
 
-    return rows;
-  }, [castsA, castsB, activeMapMeta]);
+  const collisionZones = useMemo(
+    () => allZoneSummaries.filter((z) => z.countA > 0 && z.countB > 0).slice(0, 4),
+    [allZoneSummaries]
+  );
 
-  // Opponent top utility threats
   const oppThreats = useMemo(() => {
     const grouped = new Map<
       string,
@@ -272,10 +348,12 @@ export default function MatchPrep({
       .slice(0, 5);
   }, [castsB]);
 
-  // Opponent Operator threat summary
   const oppOpSummary = useMemo(() => {
     if (opsB.length === 0) return null;
-    const byPlayer = new Map<string, { player: string; agent: string; rounds: number; wins: number; decided: number }>();
+    const byPlayer = new Map<
+      string,
+      { player: string; agent: string; rounds: number; wins: number; decided: number }
+    >();
     for (const o of opsB) {
       const cur = byPlayer.get(o.player) ?? {
         player: o.player,
@@ -300,7 +378,6 @@ export default function MatchPrep({
     };
   }, [opsB]);
 
-  // Head-to-head map record if they played each other
   const h2hGames = useMemo(
     () =>
       allGames.filter(
@@ -312,7 +389,7 @@ export default function MatchPrep({
     [allGames, prepMap, teamA, teamB]
   );
 
-  // Render Head-to-Head Collision Canvas
+  // Render crisp observer-grade zone markers (no blown-out fog)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !bounds) return;
@@ -333,7 +410,7 @@ export default function MatchPrep({
 
     if (proj.mode === 'minimap' && mapImage) {
       ctx.save();
-      ctx.globalAlpha = 0.85;
+      ctx.globalAlpha = 0.9;
       ctx.drawImage(mapImage, proj.pad, proj.pad, proj.drawSize, proj.drawSize);
       ctx.restore();
     } else if (proj.mode === 'bounds') {
@@ -341,40 +418,20 @@ export default function MatchPrep({
       ctx.strokeRect(proj.ox, size - proj.oy - proj.drawH, proj.drawW, proj.drawH);
     }
 
-    // Team A utility density (Cyan / Teal)
-    if (castsA.length > 0) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      const alpha = Math.max(0.03, Math.min(0.2, 10 / Math.sqrt(castsA.length)));
-      for (const c of castsA) {
-        const { px, py } = proj.toCanvas(c.x, c.y);
-        const grad = ctx.createRadialGradient(px, py, 0, px, py, 19);
-        grad.addColorStop(0, `rgba(100, 226, 200, ${alpha})`);
-        grad.addColorStop(1, 'rgba(100, 226, 200, 0)');
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(px, py, 19, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
+    // Subtle individual cast ticks (low-opacity crisp dots, no additive white blowout)
+    for (const c of castsA) {
+      const { px, py } = proj.toCanvas(c.x, c.y);
+      ctx.fillStyle = 'rgba(100, 226, 200, 0.28)';
+      ctx.beginPath();
+      ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+      ctx.fill();
     }
-
-    // Team B utility density (Coral Red)
-    if (castsB.length > 0) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      const alpha = Math.max(0.03, Math.min(0.2, 10 / Math.sqrt(castsB.length)));
-      for (const c of castsB) {
-        const { px, py } = proj.toCanvas(c.x, c.y);
-        const grad = ctx.createRadialGradient(px, py, 0, px, py, 19);
-        grad.addColorStop(0, `rgba(232, 91, 100, ${alpha})`);
-        grad.addColorStop(1, 'rgba(232, 91, 100, 0)');
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(px, py, 19, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
+    for (const c of castsB) {
+      const { px, py } = proj.toCanvas(c.x, c.y);
+      ctx.fillStyle = 'rgba(232, 91, 100, 0.28)';
+      ctx.beginPath();
+      ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     // Team B Operator starting positions (Amber crosshairs)
@@ -383,55 +440,121 @@ export default function MatchPrep({
       const { px, py } = proj.toCanvas(o.x, o.y);
       ctx.save();
       ctx.strokeStyle = '#f5b942';
-      ctx.fillStyle = 'rgba(245, 185, 66, 0.22)';
+      ctx.fillStyle = 'rgba(245, 185, 66, 0.25)';
       ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.arc(px, py, 6, 0, Math.PI * 2);
+      ctx.arc(px, py, 5.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       ctx.beginPath();
-      ctx.moveTo(px - 9, py);
-      ctx.lineTo(px + 9, py);
-      ctx.moveTo(px, py - 9);
-      ctx.lineTo(px, py + 9);
+      ctx.moveTo(px - 8.5, py);
+      ctx.lineTo(px + 8.5, py);
+      ctx.moveTo(px, py - 8.5);
+      ctx.lineTo(px, py + 8.5);
       ctx.stroke();
       ctx.restore();
     }
 
-    // Highlight Top Collision Hotspots
-    collisionZones.slice(0, 3).forEach((z, idx) => {
+    // Crisp dual-ring zone markers + hover targets
+    const projectedZones: ZoneSummary[] = allZoneSummaries.slice(0, 14).map((z) => {
       const { px, py } = proj.toCanvas(z.cx, z.cy);
-      ctx.save();
-      ctx.strokeStyle = '#f5b942';
-      ctx.lineWidth = 1.8;
-      ctx.setLineDash([4, 3]);
-      ctx.beginPath();
-      ctx.arc(px, py, 22, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      const label = `CLASH #${idx + 1}: ${z.zone.toUpperCase()}`;
-      ctx.font = '700 9.5px "JetBrains Mono", monospace';
-      const tw = ctx.measureText(label).width;
-      const rx = Math.min(size - tw - 16, Math.max(8, px - tw / 2 - 6));
-      const ry = Math.max(10, py - 34);
-      ctx.fillStyle = 'rgba(13, 16, 22, 0.92)';
-      ctx.beginPath();
-      ctx.roundRect(rx, ry, tw + 12, 18, 4);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(245, 185, 66, 0.7)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.fillStyle = '#f5b942';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(label, rx + 6, ry + 9.5);
-      ctx.restore();
+      return { ...z, sx: px, sy: py };
     });
-  }, [bounds, activeMapMeta, mapImage, castsA, castsB, opsB, collisionZones]);
+    zoneNodesRef.current = projectedZones;
+
+    for (const z of projectedZones) {
+      const isClash = z.countA > 0 && z.countB > 0;
+      const isHovered = hoveredZone?.data.zone === z.zone;
+      const total = z.countA + z.countB;
+      const r = Math.min(20, Math.max(10, 9 + Math.sqrt(total) * 1.1));
+
+      ctx.save();
+      if (isClash) {
+        ctx.strokeStyle = isHovered ? '#ffe082' : 'rgba(245, 185, 66, 0.85)';
+        ctx.lineWidth = isHovered ? 2.4 : 1.6;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(z.sx, z.sy, r + 6, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Split ring: Team A (teal) & Team B (coral)
+      if (z.countA > 0 && z.countB > 0) {
+        const shareA = z.countA / total;
+        ctx.beginPath();
+        ctx.arc(z.sx, z.sy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * shareA);
+        ctx.strokeStyle = '#64e2c8';
+        ctx.lineWidth = 3.2;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(z.sx, z.sy, r, -Math.PI / 2 + Math.PI * 2 * shareA, Math.PI * 1.5);
+        ctx.strokeStyle = '#e85b64';
+        ctx.lineWidth = 3.2;
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.arc(z.sx, z.sy, r, 0, Math.PI * 2);
+        ctx.strokeStyle = z.countA > 0 ? '#64e2c8' : '#e85b64';
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
+      }
+
+      // Dark center badge with total count
+      ctx.fillStyle = isHovered ? '#17202e' : 'rgba(13, 17, 24, 0.92)';
+      ctx.beginPath();
+      ctx.arc(z.sx, z.sy, r - 2.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#f2f6fc';
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(total || z.opsBCount), z.sx, z.sy + 0.5);
+
+      // Compact zone label below marker
+      ctx.font = '600 9.5px "Space Grotesk", Inter, sans-serif';
+      const label = z.zone.toUpperCase();
+      const tw = ctx.measureText(label).width;
+      ctx.fillStyle = 'rgba(10, 13, 19, 0.82)';
+      ctx.fillRect(z.sx - tw / 2 - 4, z.sy + r + 5, tw + 8, 14);
+      ctx.fillStyle = isClash ? '#f5b942' : '#d8e0ec';
+      ctx.fillText(label, z.sx, z.sy + r + 12.5);
+      ctx.restore();
+    }
+  }, [bounds, activeMapMeta, mapImage, castsA, castsB, opsB, allZoneSummaries, hoveredZone]);
+
+  const handleCanvasMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = ((e.clientX - rect.left) / rect.width) * CANVAS_SIZE;
+    const my = ((e.clientY - rect.top) / rect.height) * CANVAS_SIZE;
+
+    let closest: ZoneSummary | null = null;
+    let bestDist = 30;
+    for (const z of zoneNodesRef.current) {
+      const d = Math.hypot(z.sx - mx, z.sy - my);
+      if (d < bestDist) {
+        bestDist = d;
+        closest = z;
+      }
+    }
+
+    if (closest) {
+      setHoveredZone({
+        data: closest,
+        xPct: Math.min(64, Math.max(4, (mx / CANVAS_SIZE) * 100)),
+        yPct: Math.min(72, Math.max(6, (my / CANVAS_SIZE) * 100)),
+      });
+    } else {
+      setHoveredZone(null);
+    }
+  };
 
   return (
     <div className="prep-layout">
-      {/* Header & Print CTA */}
       <div className="prep-header card">
         <div>
           <div className="hero-eyebrow" style={{ marginBottom: 4 }}>
@@ -442,8 +565,8 @@ export default function MatchPrep({
             {teamA} vs. {teamB} — {formatLabel(prepMap)}
           </h1>
           <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>
-            Overlays both teams&apos; utility setups and Operator angles to expose choke-point
-            collisions and generate a printable IGL match brief.
+            Hover any callout ring on the map to inspect cast counts, clash intensity, and top
+            abilities.
           </p>
         </div>
 
@@ -456,7 +579,6 @@ export default function MatchPrep({
         </button>
       </div>
 
-      {/* Matchup Controls (hidden when printing) */}
       <div className="subfilter-bar card no-print">
         <div className="filter-group">
           <span className="filter-label">Your Team</span>
@@ -517,7 +639,6 @@ export default function MatchPrep({
         </div>
       </div>
 
-      {/* Main Split: Collision Map + Anti-Strat Brief */}
       <div className="utility-grid">
         <div className="card canvas-card">
           <div className="canvas-header">
@@ -527,9 +648,13 @@ export default function MatchPrep({
                 Head-to-Head Collision Map
               </div>
               <div className="card-sub" style={{ marginBottom: 0 }}>
-                <span style={{ color: '#64e2c8' }}>● {teamA} ({sideA === 'attacker' ? 'Atk' : 'Def'})</span>
+                <span style={{ color: '#64e2c8' }}>
+                  ● {teamA} ({sideA === 'attacker' ? 'Atk' : 'Def'})
+                </span>
                 {' · '}
-                <span style={{ color: '#e85b64' }}>● {teamB} ({sideB === 'attacker' ? 'Atk' : 'Def'})</span>
+                <span style={{ color: '#e85b64' }}>
+                  ● {teamB} ({sideB === 'attacker' ? 'Atk' : 'Def'})
+                </span>
                 {' · '}
                 <span style={{ color: '#f5b942' }}>⊕ {teamB} Operator</span>
               </div>
@@ -539,8 +664,56 @@ export default function MatchPrep({
             </span>
           </div>
 
-          <div className="canvas-wrap">
-            <canvas ref={canvasRef} className="tactical-canvas" />
+          <div className="canvas-wrap" style={{ position: 'relative' }}>
+            <canvas
+              ref={canvasRef}
+              className="tactical-canvas"
+              style={{ cursor: hoveredZone ? 'pointer' : 'crosshair' }}
+              onMouseMove={handleCanvasMove}
+              onMouseLeave={() => setHoveredZone(null)}
+            />
+
+            {hoveredZone && (
+              <div
+                className="canvas-tooltip"
+                style={{
+                  left: `${hoveredZone.xPct}%`,
+                  top: `${hoveredZone.yPct}%`,
+                  minWidth: 210,
+                }}
+              >
+                <div className="ct-head">
+                  <strong>{hoveredZone.data.zone}</strong>
+                  {hoveredZone.data.countA > 0 && hoveredZone.data.countB > 0 ? (
+                    <span style={{ color: '#f5b942', fontWeight: 700 }}>CLASH</span>
+                  ) : (
+                    <span style={{ color: '#9aa6b8' }}>SINGLE-SIDE</span>
+                  )}
+                </div>
+                <div className="ct-meta" style={{ marginTop: 6 }}>
+                  <div style={{ color: '#64e2c8' }}>
+                    {teamA}: <strong>{hoveredZone.data.countA}</strong> casts
+                    {hoveredZone.data.topAbilityA
+                      ? ` · ${formatLabel(hoveredZone.data.topAbilityA)}`
+                      : ''}
+                  </div>
+                  <div style={{ color: '#e85b64', marginTop: 2 }}>
+                    {teamB}: <strong>{hoveredZone.data.countB}</strong> casts
+                    {hoveredZone.data.topAbilityB
+                      ? ` · ${formatLabel(hoveredZone.data.topAbilityB)}`
+                      : ''}
+                  </div>
+                  {hoveredZone.data.opsBCount > 0 && (
+                    <div style={{ color: '#f5b942', marginTop: 2 }}>
+                      Op anchors: <strong>{hoveredZone.data.opsBCount}</strong>
+                      {hoveredZone.data.topAgentB
+                        ? ` · ${formatLabel(hoveredZone.data.topAgentB)}`
+                        : ''}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {collisionZones.length > 0 && (
@@ -550,7 +723,8 @@ export default function MatchPrep({
                   <Zap size={12} /> PRIMARY COLLISION
                 </span>
                 <strong>
-                  Highest overlap at {collisionZones[0].zone} ({teamA}: {collisionZones[0].countA} · {teamB}: {collisionZones[0].countB})
+                  Highest overlap at {collisionZones[0].zone} ({teamA}:{' '}
+                  {collisionZones[0].countA} · {teamB}: {collisionZones[0].countB})
                 </strong>
               </div>
               <p>
@@ -563,10 +737,12 @@ export default function MatchPrep({
         </div>
 
         <div className="evidence-rail">
-          {/* Collision Zones Breakdown */}
           <div className="card">
             <div className="card-title">
-              <AlertTriangle size={14} style={{ verticalAlign: -2, marginRight: 6, color: '#f5b942' }} />
+              <AlertTriangle
+                size={14}
+                style={{ verticalAlign: -2, marginRight: 6, color: '#f5b942' }}
+              />
               Top Choke-Point Collisions
             </div>
             <div className="card-sub">
@@ -575,7 +751,14 @@ export default function MatchPrep({
             {collisionZones.length > 0 ? (
               <div className="sector-list">
                 {collisionZones.map((z, idx) => (
-                  <div key={z.zone} className="collision-item">
+                  <div
+                    key={z.zone}
+                    className="collision-item"
+                    onMouseEnter={() =>
+                      setHoveredZone({ data: z, xPct: 32, yPct: 36 })
+                    }
+                    onMouseLeave={() => setHoveredZone(null)}
+                  >
                     <div className="sector-meta">
                       <span>
                         <strong style={{ color: '#f5b942' }}>#{idx + 1}</strong> {z.zone}
@@ -595,10 +778,12 @@ export default function MatchPrep({
             )}
           </div>
 
-          {/* Opponent Operator Alert */}
           <div className="card">
             <div className="card-title">
-              <Crosshair size={14} style={{ verticalAlign: -2, marginRight: 6, color: '#f5b942' }} />
+              <Crosshair
+                size={14}
+                style={{ verticalAlign: -2, marginRight: 6, color: '#f5b942' }}
+              />
               {teamB} Operator Alert ({sideB === 'defender' ? 'Defense' : 'Attack'})
             </div>
             {oppOpSummary ? (
@@ -618,7 +803,9 @@ export default function MatchPrep({
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                       {oppOpSummary.totalRounds} Op rounds on {formatLabel(prepMap)}
-                      {oppOpSummary.winRate !== null ? ` · ${oppOpSummary.winRate}% Win Rate` : ''}
+                      {oppOpSummary.winRate !== null
+                        ? ` · ${oppOpSummary.winRate}% Win Rate`
+                        : ''}
                     </div>
                   </div>
                 </div>
@@ -629,12 +816,12 @@ export default function MatchPrep({
               </div>
             ) : (
               <div className="card-sub" style={{ marginTop: 6, marginBottom: 0 }}>
-                No {sideB} Operator rounds recorded for {teamB} on {formatLabel(prepMap)} in this filter.
+                No {sideB} Operator rounds recorded for {teamB} on {formatLabel(prepMap)} in this
+                filter.
               </div>
             )}
           </div>
 
-          {/* Opponent Top Utility Threats */}
           <div className="card">
             <div className="card-title">
               <Flame size={14} style={{ verticalAlign: -2, marginRight: 6 }} />
@@ -659,7 +846,9 @@ export default function MatchPrep({
                     <tr key={`${t.player}-${t.ability}`}>
                       <td>
                         <span className="ability-cell" style={{ gap: 6 }}>
-                          {agIcon && <img src={agIcon} alt={t.agent} className="agent-avatar" />}
+                          {agIcon && (
+                            <img src={agIcon} alt={t.agent} className="agent-avatar" />
+                          )}
                           <strong>{t.player}</strong>
                         </span>
                       </td>
@@ -714,6 +903,95 @@ export default function MatchPrep({
           )}
         </div>
       </div>
+      {/* Printable-Only Tournament Coach Sheet */}
+      <section className="print-only-sheet" aria-label="Printable Coach Dossier">
+        <div className="print-sheet-header">
+          <div>
+            <div className="print-eyebrow">SCOPE · TOURNAMENT ANTI-STRAT BRIEF</div>
+            <h2>
+              {teamA} vs. {teamB} — {formatLabel(prepMap)}
+            </h2>
+            <div className="print-sub">
+              Scenario: {scenario === 'a_atk_vs_b_def' ? `${teamA} Attack vs ${teamB} Defense` : `${teamA} Defense vs ${teamB} Attack`}
+              {selectedPatch !== 'ALL' ? ` · Patch ${selectedPatch}` : ''}
+            </div>
+          </div>
+          <div className="print-kpi-row">
+            <div className="print-kpi">
+              <span>{teamA} Casts</span>
+              <strong>{castsA.length}</strong>
+            </div>
+            <div className="print-kpi">
+              <span>{teamB} Casts</span>
+              <strong>{castsB.length}</strong>
+            </div>
+            <div className="print-kpi">
+              <span>Clash Zones</span>
+              <strong>{collisionZones.length}</strong>
+            </div>
+            <div className="print-kpi">
+              <span>{teamB} Op Rounds</span>
+              <strong>{opsB.length}</strong>
+            </div>
+          </div>
+        </div>
+
+        <div className="print-grid-2">
+          <div className="print-card">
+            <h3>Round-by-Round Stats Plan</h3>
+            <ul>
+              <li>
+                <strong>Pistol &amp; Anti-Eco (Rds 1–3, 13–15):</strong> Anchor early vision on{' '}
+                {collisionZones[0]?.zone ?? formatLabel(prepMap)} ({collisionZones[0]?.countB ?? 0}{' '}
+                opponent casts logged) and punish uncoordinated site stacks.
+              </li>
+              <li>
+                <strong>Gun Rounds — Default (0:00–0:35):</strong> Burn{' '}
+                {oppThreats[0] ? `${oppThreats[0].player}'s ${formatLabel(oppThreats[0].ability)}` : 'opponent utility'}{' '}
+                with 15–20s contact/bait pressure before committing entry util.
+              </li>
+              <li>
+                <strong>Mid-Round Execute (0:35–1:00):</strong>{' '}
+                {collisionZones[1]
+                  ? `Split or rotate off ${collisionZones[0]?.zone} toward ${collisionZones[1].zone} (${collisionZones[1].countA} vs ${collisionZones[1].countB}) if early stall lands.`
+                  : `Convert utility trade into a fast site hit on the opposite lane.`}
+              </li>
+              <li>
+                <strong>Operator Protocols:</strong>{' '}
+                {oppOpSummary
+                  ? `Respect ${oppOpSummary.topPlayer} (${formatLabel(oppOpSummary.topAgent)})${
+                      oppOpSummary.winRate !== null ? ` — ${oppOpSummary.winRate}% Op win rate` : ''
+                    }; double-flash or smoke first-contact sightlines.`
+                  : 'No heavy Op trend flagged; play normal trade spacing.'}
+              </li>
+            </ul>
+          </div>
+
+          <div className="print-card">
+            <h3>Brief &amp; Counter-Call Ideas</h3>
+            <ul>
+              <li>
+                <strong>Fake / Bait Concept:</strong> Stage 2 players + 1 smoke at{' '}
+                {collisionZones[0]?.zone ?? 'primary choke'} to pull{' '}
+                {teamB}&apos;s rotation, then hard-commit the weak side.
+              </li>
+              <li>
+                <strong>Anti-Retake Setup:</strong> Hold crossfires instead of 1v1 peeks; save 1
+                molly/lineup for post-plant denial.
+              </li>
+              <li>
+                <strong>Economy Pivot:</strong> On force/eco buys, stack{' '}
+                {collisionZones[0]?.zone ?? 'key lane'} for early numbers and play for rifle
+                drops.
+              </li>
+              <li>
+                <strong>Timeout Trigger:</strong> Call tactical pause after losing 2 consecutive
+                conversions in {collisionZones[0]?.zone ?? 'your primary clash zone'}.
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

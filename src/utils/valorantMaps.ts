@@ -9,6 +9,8 @@ export interface ValorantMapCallout {
 export interface ValorantMapMeta {
   name: string;
   displayIcon: string;
+  listViewIcon: string;
+  splash: string;
   xMultiplier: number;
   yMultiplier: number;
   xScalarToAdd: number;
@@ -31,6 +33,8 @@ export function fetchValorantMaps(): Promise<Record<string, ValorantMapMeta>> {
         for (const item of json.data ?? []) {
           const displayName = String(item.displayName ?? '').trim().toLowerCase();
           const displayIcon = item.displayIcon ? String(item.displayIcon) : '';
+          const listViewIcon = item.listViewIcon ? String(item.listViewIcon) : '';
+          const splash = item.splash ? String(item.splash) : '';
           const xMultiplier = Number(item.xMultiplier ?? 0);
           const yMultiplier = Number(item.yMultiplier ?? 0);
           const xScalarToAdd = Number(item.xScalarToAdd ?? 0);
@@ -56,6 +60,8 @@ export function fetchValorantMaps(): Promise<Record<string, ValorantMapMeta>> {
           lookup[displayName] = {
             name: displayName,
             displayIcon,
+            listViewIcon: listViewIcon || splash,
+            splash: splash || listViewIcon,
             xMultiplier,
             yMultiplier,
             xScalarToAdd,
@@ -71,6 +77,7 @@ export function fetchValorantMaps(): Promise<Record<string, ValorantMapMeta>> {
 }
 
 export function loadMapImage(url: string): Promise<HTMLImageElement | null> {
+  if (!url) return Promise.resolve(null);
   const existing = imageCache.get(url);
   if (existing && existing.complete && existing.naturalWidth > 0) {
     return Promise.resolve(existing);
@@ -87,12 +94,6 @@ export function loadMapImage(url: string): Promise<HTMLImageElement | null> {
   });
 }
 
-/**
- * Official Riot / valorant-api minimap coordinate transform:
- *   u = gameY * xMultiplier + xScalarToAdd   (0..1 left-to-right)
- *   v = gameX * yMultiplier + yScalarToAdd   (0..1 top-to-bottom)
- * Falls back to GRID map_bounds projection if minimap metadata is unavailable.
- */
 export function makeProjector(
   size: number,
   mapMeta: ValorantMapMeta | null,
@@ -133,4 +134,46 @@ export function makeProjector(
     return { ux: vx / len, uy: -vy / len };
   };
   return { mode: 'bounds' as const, toCanvas, toUnitVector, ox, oy, drawW, drawH };
+}
+
+/** Draws a VALORANT-style red teardrop site pin (A / B / C) pointing at (sx, sy) */
+export function drawSitePin(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  letter: string
+) {
+  const r = 11;
+  const cy = sy - 17;
+
+  ctx.save();
+  // Drop shadow
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+  ctx.shadowBlur = 8;
+  ctx.shadowOffsetY = 3;
+
+  // Teardrop body
+  ctx.fillStyle = '#ff4655';
+  ctx.beginPath();
+  ctx.arc(sx, cy, r, Math.PI * 0.22, Math.PI * 0.78, true);
+  ctx.lineTo(sx, sy);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // Anchor dot at site center
+  ctx.fillStyle = '#ff4655';
+  ctx.fillRect(sx - 2, sy - 2, 4, 4);
+
+  // Site letter
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 12px "Space Grotesk", Inter, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(letter, sx, cy + 0.5);
+  ctx.restore();
 }

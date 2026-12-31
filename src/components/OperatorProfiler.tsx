@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Crosshair, Map as MapIcon, Shield, Swords, TrendingUp } from 'lucide-react';
+import {
+  Crosshair,
+  Map as MapIcon,
+  Maximize2,
+  Shield,
+  Swords,
+  TrendingUp,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -11,11 +20,17 @@ import {
 } from 'recharts';
 import type { MapBounds, OperatorRound, RoundTotal } from '../types/scope';
 import {
+  drawSitePin,
   fetchValorantMaps,
   loadMapImage,
   makeProjector,
   type ValorantMapMeta,
 } from '../utils/valorantMaps';
+import {
+  fetchValorantAgents,
+  getAgentIcon,
+  type ValorantAgentAssets,
+} from '../utils/valorantAssets';
 
 interface OperatorProfilerProps {
   opRounds: OperatorRound[];
@@ -26,6 +41,15 @@ interface OperatorProfilerProps {
   selectedSide: string;
   selectedPatch: string;
   onSelectMap: (map: string) => void;
+}
+
+const OP_CANVAS_SIZE = 600;
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 4;
+
+function clampPan(pan: number, zoom: number, size: number): number {
+  if (zoom <= 1) return 0;
+  return Math.min(0, Math.max(size * (1 - zoom), pan));
 }
 
 function formatLabel(slug: string): string {
@@ -47,13 +71,19 @@ export default function OperatorProfiler({
 }: OperatorProfilerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [valMaps, setValMaps] = useState<Record<string, ValorantMapMeta>>({});
+  const [valAgents, setValAgents] = useState<Record<string, ValorantAgentAssets>>({});
   const [mapImage, setMapImage] = useState<HTMLImageElement | null>(null);
   const [showMinimap, setShowMinimap] = useState<boolean>(true);
   const [colorMode, setColorMode] = useState<'side' | 'outcome'>('outcome');
   const [selectedPlayer, setSelectedPlayer] = useState<string>('ALL');
 
+  const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+  const dragStartRef = useRef<{ mx: number; my: number; panX: number; panY: number } | null>(null);
+
   useEffect(() => {
     fetchValorantMaps().then(setValMaps);
+    fetchValorantAgents().then(setValAgents);
   }, []);
 
   const players = useMemo(
@@ -206,6 +236,10 @@ export default function OperatorProfiler({
     return mapCounts[0]?.[0] ?? Object.keys(mapBounds)[0] ?? '';
   }, [selectedMap, mapBounds, mapCounts]);
 
+  useEffect(() => {
+    setView({ zoom: 1, panX: 0, panY: 0 });
+  }, [activeMap]);
+
   const activeMapMeta = valMaps[activeMap.toLowerCase()] ?? null;
 
   useEffect(() => {
@@ -232,130 +266,204 @@ export default function OperatorProfiler({
 
   const bounds = mapBounds[activeMap];
 
+  const applyZoomAt = (nextZoomRaw: number, cx: number, cy: number) => {
+    const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, nextZoomRaw));
+    setView((prev) => {
+      if (nextZoom <= 1) return { zoom: 1, panX: 0, panY: 0 };
+      const wx = (cx - prev.panX) / prev.zoom;
+      const wy = (cy - prev.panY) / prev.zoom;
+      return {
+        zoom: nextZoom,
+        panX: clampPan(cx - wx * nextZoom, nextZoom, OP_CANVAS_SIZE),
+        panY: clampPan(cy - wy * nextZoom, nextZoom, OP_CANVAS_SIZE),
+      };
+    });
+  };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const mx = ((e.clientX - rect.left) / rect.width) * OP_CANVAS_SIZE;
+      const my = ((e.clientY - rect.top) / rect.height) * OP_CANVAS_SIZE;
+      const factor = e.deltaY < 0 ? 1.2 : 1 / 1.2;
+      setView((prev) => {
+        const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, prev.zoom * factor));
+        if (nextZoom <= 1) return { zoom: 1, panX: 0, panY: 0 };
+        const wx = (mx - prev.panX) / prev.zoom;
+        const wy = (my - prev.panY) / prev.zoom;
+        return {
+          zoom: nextZoom,
+          panX: clampPan(mx - wx * nextZoom, nextZoom, OP_CANVAS_SIZE),
+          panY: clampPan(my - wy * nextZoom, nextZoom, OP_CANVAS_SIZE),
+        };
+      });
+    };
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onWheel);
+  }, []);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !bounds) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const size = 600;
+    const size = OP_CANVAS_SIZE;
     const dpr = window.devicePixelRatio || 1;
     canvas.width = size * dpr;
     canvas.height = size * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    ctx.fillStyle = '#0d1016';
+    ctx.fillStyle = '#0a0d12';
     ctx.fillRect(0, 0, size, size);
 
     const useMinimap = Boolean(showMinimap && activeMapMeta && mapImage);
     const proj = makeProjector(size, useMinimap ? activeMapMeta : null, bounds);
 
+    const toScreen = (x: number, y: number) => {
+      const p = proj.toCanvas(x, y);
+      return {
+        sx: p.px * view.zoom + view.panX,
+        sy: p.py * view.zoom + view.panY,
+      };
+    };
+
+    ctx.save();
+    ctx.translate(view.panX, view.panY);
+    ctx.scale(view.zoom, view.zoom);
+
     if (proj.mode === 'minimap' && mapImage && activeMapMeta) {
       ctx.save();
-      ctx.globalAlpha = 0.72;
+      ctx.globalAlpha = 0.78;
       ctx.drawImage(mapImage, proj.pad, proj.pad, proj.drawSize, proj.drawSize);
       ctx.restore();
-
-      const siteCallouts = activeMapMeta.callouts.filter(
-        (c) => c.regionName.toLowerCase() === 'site' && ['A', 'B', 'C'].includes(c.superRegionName)
-      );
-      ctx.font = '700 13px -apple-system, Inter, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      for (const s of siteCallouts) {
-        const { px, py } = proj.toCanvas(s.location.x, s.location.y);
-        ctx.fillStyle = 'rgba(16, 18, 22, 0.78)';
-        ctx.beginPath();
-        ctx.arc(px, py, 12, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(238, 242, 248, 0.45)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.fillStyle = '#eef2f8';
-        ctx.fillText(s.superRegionName, px, py + 0.5);
-      }
-      ctx.textBaseline = 'alphabetic';
     } else if (proj.mode === 'bounds') {
       ctx.strokeStyle = 'rgba(57, 152, 255, 0.24)';
-      ctx.lineWidth = 1;
+      ctx.lineWidth = 1 / view.zoom;
       ctx.strokeRect(proj.ox, size - proj.oy - proj.drawH, proj.drawW, proj.drawH);
-
-      ctx.strokeStyle = 'rgba(139, 149, 167, 0.14)';
-      ctx.setLineDash([4, 4]);
-      for (let i = 1; i <= 2; i++) {
-        const gx = proj.ox + (proj.drawW / 3) * i;
-        ctx.beginPath();
-        ctx.moveTo(gx, size - proj.oy - proj.drawH);
-        ctx.lineTo(gx, size - proj.oy);
-        ctx.stroke();
-
-        const gy = size - proj.oy - (proj.drawH / 3) * i;
-        ctx.beginPath();
-        ctx.moveTo(proj.ox, gy);
-        ctx.lineTo(proj.ox + proj.drawW, gy);
-        ctx.stroke();
-      }
-      ctx.setLineDash([]);
     }
+    ctx.restore();
 
     for (const o of mapOps) {
       if (o.x === null || o.y === null) continue;
-      const { px, py } = proj.toCanvas(o.x, o.y);
+      const { sx, sy } = toScreen(o.x, o.y);
+      if (sx < -24 || sx > size + 24 || sy < -24 || sy > size + 24) continue;
 
       let color = '#3998ff';
       if (colorMode === 'outcome') {
-        color = o.round_won === true ? '#2dd4a4' : o.round_won === false ? '#f25f6b' : '#8b95a7';
+        color =
+          o.round_won === true
+            ? '#2dd4a4'
+            : o.round_won === false
+              ? '#f25f6b'
+              : '#8b95a7';
       } else {
         color = o.side === 'attacker' ? '#f25f6b' : '#3998ff';
       }
 
-      const grad = ctx.createRadialGradient(px, py, 0, px, py, 20);
+      const grad = ctx.createRadialGradient(sx, sy, 0, sx, sy, 18);
       grad.addColorStop(0, `${color}66`);
       grad.addColorStop(1, `${color}00`);
       ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.arc(px, py, 20, 0, Math.PI * 2);
+      ctx.arc(sx, sy, 18, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.strokeStyle = color;
       ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.arc(px, py, 5, 0, Math.PI * 2);
+      ctx.arc(sx, sy, 5, 0, Math.PI * 2);
       ctx.stroke();
 
       ctx.beginPath();
-      ctx.moveTo(px - 8, py);
-      ctx.lineTo(px + 8, py);
-      ctx.moveTo(px, py - 8);
-      ctx.lineTo(px, py + 8);
+      ctx.moveTo(sx - 8, sy);
+      ctx.lineTo(sx + 8, sy);
+      ctx.moveTo(sx, sy - 8);
+      ctx.lineTo(sx, sy + 8);
       ctx.stroke();
     }
 
-    ctx.fillStyle = 'rgba(13, 16, 22, 0.78)';
+    if (proj.mode === 'minimap' && activeMapMeta) {
+      const siteCallouts = activeMapMeta.callouts.filter(
+        (c) =>
+          c.regionName.toLowerCase() === 'site' &&
+          ['A', 'B', 'C'].includes(c.superRegionName)
+      );
+      for (const s of siteCallouts) {
+        const { sx, sy } = toScreen(s.location.x, s.location.y);
+        if (sx < -24 || sx > size + 24 || sy < -24 || sy > size + 24) continue;
+        drawSitePin(ctx, sx, sy, s.superRegionName);
+      }
+    }
+
+    ctx.fillStyle = 'rgba(10, 13, 18, 0.86)';
     ctx.fillRect(0, size - 28, size, 28);
-    ctx.fillStyle = '#8b95a7';
-    ctx.font = '600 11px -apple-system, Inter, sans-serif';
+    ctx.fillStyle = '#8a94a8';
+    ctx.font = '600 10.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'left';
-    ctx.fillText(
-      `${activeMap.toUpperCase()}  ·  FREEZE-TIME END OPERATOR POSITIONS (n = ${mapOps.length})`,
-      14,
-      size - 10
-    );
-  }, [bounds, mapOps, colorMode, activeMap, showMinimap, activeMapMeta, mapImage]);
+    const hint =
+      view.zoom > 1
+        ? `ZOOM ${Math.round(view.zoom * 100)}% · DRAG TO PAN`
+        : `FREEZE-TIME END POSITIONS (n = ${mapOps.length}) · SCROLL TO ZOOM`;
+    ctx.fillText(`${activeMap.toUpperCase()}  ·  ${hint}`, 14, size - 10);
+  }, [bounds, mapOps, colorMode, activeMap, showMinimap, activeMapMeta, mapImage, view]);
+
+  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (view.zoom <= 1) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = ((e.clientX - rect.left) / rect.width) * OP_CANVAS_SIZE;
+    const my = ((e.clientY - rect.top) / rect.height) * OP_CANVAS_SIZE;
+    dragStartRef.current = { mx, my, panX: view.panX, panY: view.panY };
+    setIsDragging(true);
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const start = dragStartRef.current;
+    if (!start || !canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const mx = ((e.clientX - rect.left) / rect.width) * OP_CANVAS_SIZE;
+    const my = ((e.clientY - rect.top) / rect.height) * OP_CANVAS_SIZE;
+    const nextPanX = start.panX + (mx - start.mx);
+    const nextPanY = start.panY + (my - start.my);
+    setView((prev) => ({
+      ...prev,
+      panX: clampPan(nextPanX, prev.zoom, OP_CANVAS_SIZE),
+      panY: clampPan(nextPanY, prev.zoom, OP_CANVAS_SIZE),
+    }));
+  };
+
+  const handleMouseUpOrLeave = () => {
+    dragStartRef.current = null;
+    setIsDragging(false);
+  };
 
   const primaryAwper = playerTable[0];
 
   return (
     <div className="utility-layout">
-      <div className="page-header">
-        <h1>
-          Operator Profiler —{' '}
-          {selectedTeam === 'ALL' ? 'All Teams' : selectedTeam}
-        </h1>
-        <p>
-          Tracks every round an Operator is equipped at freeze-time end, including
-          side tendencies, economy thresholds, player share, and starting positions.
-        </p>
+      <div
+        className="map-banner-header"
+        style={
+          activeMapMeta?.listViewIcon
+            ? { backgroundImage: `url(${activeMapMeta.listViewIcon})` }
+            : undefined
+        }
+      >
+        <div className="map-banner-inner page-header">
+          <h1>
+            Operator Profiler —{' '}
+            {selectedTeam === 'ALL' ? 'All Teams' : selectedTeam}
+          </h1>
+          <p>
+            Tracks every round an Operator is equipped at freeze-time end, including
+            side tendencies, economy thresholds, player share, and starting positions.
+          </p>
+        </div>
       </div>
 
       <section className="kpi-grid">
@@ -382,8 +490,16 @@ export default function OperatorProfiler({
 
         <div className="card">
           <div className="kpi-label">Primary Op Player</div>
-          <div className="kpi-value" style={{ fontSize: 22 }}>
-            {primaryAwper ? primaryAwper.player : '—'}
+          <div className="kpi-value ability-cell" style={{ fontSize: 22 }}>
+            {primaryAwper && getAgentIcon(valAgents, primaryAwper.topAgent) && (
+              <img
+                src={getAgentIcon(valAgents, primaryAwper.topAgent)!}
+                alt={primaryAwper.topAgent}
+                className="agent-avatar"
+                style={{ width: 28, height: 28 }}
+              />
+            )}
+            <span>{primaryAwper ? primaryAwper.player : '—'}</span>
           </div>
           <div className="kpi-sub">
             {primaryAwper
@@ -470,8 +586,51 @@ export default function OperatorProfiler({
             <span className="badge accent">n = {mapOps.length} Op rds</span>
           </div>
 
-          <div className="canvas-wrap">
-            <canvas ref={canvasRef} className="tactical-canvas" />
+          <div className="canvas-wrap" style={{ position: 'relative' }}>
+            <canvas
+              ref={canvasRef}
+              className="tactical-canvas"
+              style={{
+                cursor: view.zoom > 1 ? (isDragging ? 'grabbing' : 'grab') : 'default',
+              }}
+              onMouseDown={handleMouseDown}
+              onMouseMove={handleMouseMove}
+              onMouseUp={handleMouseUpOrLeave}
+              onMouseLeave={handleMouseUpOrLeave}
+            />
+
+            <div className="zoom-controls">
+              <button
+                className="zoom-btn"
+                title="Zoom In"
+                onClick={() =>
+                  applyZoomAt(view.zoom * 1.35, OP_CANVAS_SIZE / 2, OP_CANVAS_SIZE / 2)
+                }
+                disabled={view.zoom >= MAX_ZOOM}
+              >
+                <ZoomIn size={14} />
+              </button>
+              <span className="zoom-readout">{Math.round(view.zoom * 100)}%</span>
+              <button
+                className="zoom-btn"
+                title="Zoom Out"
+                onClick={() =>
+                  applyZoomAt(view.zoom / 1.35, OP_CANVAS_SIZE / 2, OP_CANVAS_SIZE / 2)
+                }
+                disabled={view.zoom <= MIN_ZOOM}
+              >
+                <ZoomOut size={14} />
+              </button>
+              {view.zoom > 1 && (
+                <button
+                  className="zoom-btn"
+                  title="Reset View"
+                  onClick={() => setView({ zoom: 1, panX: 0, panY: 0 })}
+                >
+                  <Maximize2 size={13} />
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -522,35 +681,43 @@ export default function OperatorProfiler({
                 </tr>
               </thead>
               <tbody>
-                {playerTable.slice(0, 8).map((row) => (
-                  <tr key={`${row.player}-${row.team}`}>
-                    <td>
-                      <strong>{row.player}</strong>
-                    </td>
-                    <td>
-                      <span className="badge">{formatLabel(row.topAgent)}</span>
-                    </td>
-                    <td>
-                      <strong>{row.rounds}</strong>{' '}
-                      <small style={{ color: '#8b95a7' }}>({row.sharePct}%)</small>
-                    </td>
-                    <td>
-                      {row.defRounds} / {row.atkRounds}
-                    </td>
-                    <td>
-                      <strong
-                        style={{
-                          color:
-                            row.winRate !== null && row.winRate >= 55
-                              ? '#2dd4a4'
-                              : '#eef2f8',
-                        }}
-                      >
-                        {row.winRate !== null ? `${row.winRate}%` : '—'}
-                      </strong>
-                    </td>
-                  </tr>
-                ))}
+                {playerTable.slice(0, 8).map((row) => {
+                  const agentImg = getAgentIcon(valAgents, row.topAgent);
+                  return (
+                    <tr key={`${row.player}-${row.team}`}>
+                      <td>
+                        <strong>{row.player}</strong>
+                      </td>
+                      <td>
+                        <span className="agent-pill">
+                          {agentImg && (
+                            <img src={agentImg} alt={row.topAgent} className="agent-avatar" />
+                          )}
+                          {formatLabel(row.topAgent)}
+                        </span>
+                      </td>
+                      <td>
+                        <strong>{row.rounds}</strong>{' '}
+                        <small style={{ color: '#8b95a7' }}>({row.sharePct}%)</small>
+                      </td>
+                      <td>
+                        {row.defRounds} / {row.atkRounds}
+                      </td>
+                      <td>
+                        <strong
+                          style={{
+                            color:
+                              row.winRate !== null && row.winRate >= 55
+                                ? '#2dd4a4'
+                                : '#eef2f8',
+                          }}
+                        >
+                          {row.winRate !== null ? `${row.winRate}%` : '—'}
+                        </strong>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {playerTable.length === 0 && (
                   <tr>
                     <td colSpan={5} style={{ color: '#8b95a7' }}>

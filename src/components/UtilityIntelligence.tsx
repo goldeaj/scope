@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Compass,
+  ChevronLeft,
+  ChevronRight,
+  Crosshair,
   Eye,
   Flame,
   Info,
@@ -9,13 +11,15 @@ import {
   MapPin,
   Maximize2,
   RotateCcw,
+  Sparkles,
   Target,
+  Users,
+  Zap,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { AbilityCast, MapBounds } from '../types/scope';
+import type { AbilityCast, MapBounds, ScopeGame } from '../types/scope';
 import {
-  drawSitePin,
   fetchValorantMaps,
   loadMapImage,
   makeProjector,
@@ -30,6 +34,7 @@ import {
 } from '../utils/valorantAssets';
 
 interface UtilityIntelligenceProps {
+  games: ScopeGame[];
   casts: AbilityCast[];
   mapBounds: Record<string, MapBounds>;
   selectedTeam: string;
@@ -39,6 +44,7 @@ interface UtilityIntelligenceProps {
 
 interface HoveredCast {
   cast: AbilityCast;
+  count: number;
   callout: string;
   xPct: number;
   yPct: number;
@@ -50,9 +56,38 @@ interface ViewTransform {
   panY: number;
 }
 
+interface IconCluster {
+  sx: number;
+  sy: number;
+  ux: number;
+  uy: number;
+  count: number;
+  agent: string;
+  ability: string;
+  side: string;
+  sample: AbilityCast;
+}
+
 const CANVAS_SIZE = 640;
 const MIN_ZOOM = 1;
-const MAX_ZOOM = 4;
+const MAX_ZOOM = 8;
+
+const SMOKE_KEYWORDS = [
+  'dark-cover',
+  'sky-smoke',
+  'poison-cloud',
+  'nebula',
+  'ruse',
+  'cloudburst',
+  'cyber-cage',
+  'cove',
+  'smoke',
+];
+
+function isSmokeAbility(slug: string): boolean {
+  const s = slug.toLowerCase();
+  return SMOKE_KEYWORDS.some((k) => s.includes(k));
+}
 
 function clampPan(pan: number, zoom: number, size: number): number {
   if (zoom <= 1) return 0;
@@ -107,7 +142,182 @@ function getNearestCallout(
   return SECTOR_NAMES[2 - Math.floor(ny * 3)][Math.floor(nx * 3)];
 }
 
+/** Draws an in-game VALORANT observer teardrop token (teal = Def, coral-red = Atk) */
+function drawObserverTeardrop(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  ux: number,
+  uy: number,
+  radius: number,
+  side: string,
+  portraitImg: HTMLImageElement | undefined,
+  fallbackText: string,
+  count: number
+) {
+  const isAtk = side === 'attacker';
+  const fill = isAtk ? '#e85b64' : '#64e2c8';
+  const border = isAtk ? '#ff9ea4' : '#b7fff0';
+  const angle = Math.atan2(uy, ux);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // Teardrop pointer rotated along aim vector
+  ctx.save();
+  ctx.rotate(angle);
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+  ctx.shadowBlur = 6;
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius + 2.2, Math.PI * 0.24, Math.PI * 1.76, false);
+  ctx.lineTo(radius + 9.5, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Dark portrait backing
+  ctx.fillStyle = '#121720';
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Clipped Agent portrait
+  if (portraitImg) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, radius - 0.5, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.drawImage(
+      portraitImg,
+      -radius + 0.5,
+      -radius + 0.5,
+      (radius - 0.5) * 2,
+      (radius - 0.5) * 2
+    );
+    ctx.restore();
+  } else {
+    ctx.fillStyle = '#eef2f8';
+    ctx.font = '700 8.5px "Space Grotesk", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(fallbackText, 0, 0.5);
+  }
+
+  // Crisp inner ring
+  ctx.strokeStyle = border;
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Subtle count badge if multiple casts are clustered
+  if (count > 1) {
+    const txt = count > 99 ? '99+' : String(count);
+    ctx.font = '700 8px "JetBrains Mono", monospace';
+    const tw = ctx.measureText(txt).width;
+    const pw = Math.max(14, tw + 6);
+    const ph = 12;
+    const bx = radius * 0.48;
+    const by = -radius * 0.95;
+
+    ctx.fillStyle = '#0d1117';
+    ctx.beginPath();
+    ctx.roundRect(bx, by, pw, ph, 5);
+    ctx.fill();
+    ctx.strokeStyle = fill;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(txt, bx + pw / 2, by + ph / 2 + 0.5);
+  }
+
+  ctx.restore();
+}
+
+function buildIconClusters(
+  casts: AbilityCast[],
+  toScreen: (x: number, y: number) => { sx: number; sy: number },
+  toUnitVector: (vx: number, vy: number) => { ux: number; uy: number },
+  mergeRadius: number
+): IconCluster[] {
+  const rSq = mergeRadius * mergeRadius;
+  const raw: Array<{
+    sumX: number;
+    sumY: number;
+    sumUx: number;
+    sumUy: number;
+    count: number;
+    agent: string;
+    ability: string;
+    side: string;
+    sample: AbilityCast;
+  }> = [];
+
+  for (const c of casts) {
+    const { sx, sy } = toScreen(c.x, c.y);
+    if (sx < -32 || sx > CANVAS_SIZE + 32 || sy < -32 || sy > CANVAS_SIZE + 32) {
+      continue;
+    }
+    const { ux, uy } = toUnitVector(c.vx, c.vy);
+
+    let matched = false;
+    for (let i = 0; i < raw.length; i++) {
+      const g = raw[i];
+      if (g.ability !== c.ability || g.side !== c.side || g.agent !== c.agent) {
+        continue;
+      }
+      const cx = g.sumX / g.count;
+      const cy = g.sumY / g.count;
+      if ((cx - sx) ** 2 + (cy - sy) ** 2 <= rSq) {
+        g.sumX += sx;
+        g.sumY += sy;
+        g.sumUx += ux;
+        g.sumUy += uy;
+        g.count += 1;
+        matched = true;
+        break;
+      }
+    }
+
+    if (!matched) {
+      raw.push({
+        sumX: sx,
+        sumY: sy,
+        sumUx: ux,
+        sumUy: uy,
+        count: 1,
+        agent: c.agent,
+        ability: c.ability,
+        side: c.side,
+        sample: c,
+      });
+    }
+  }
+
+  return raw
+    .map((g) => {
+      const vLen = Math.hypot(g.sumUx, g.sumUy) || 1;
+      return {
+        sx: g.sumX / g.count,
+        sy: g.sumY / g.count,
+        ux: g.sumUx / vLen,
+        uy: g.sumUy / vLen,
+        count: g.count,
+        agent: g.agent,
+        ability: g.ability,
+        side: g.side,
+        sample: g.sample,
+      };
+    })
+    .sort((a, b) => a.count - b.count);
+}
+
 export default function UtilityIntelligence({
+  games,
   casts,
   mapBounds,
   selectedTeam,
@@ -115,28 +325,35 @@ export default function UtilityIntelligence({
   onSelectMap,
 }: UtilityIntelligenceProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const clustersRef = useRef<IconCluster[]>([]);
 
   const [valMaps, setValMaps] = useState<Record<string, ValorantMapMeta>>({});
   const [valAgents, setValAgents] = useState<Record<string, ValorantAgentAssets>>({});
   const [mapImage, setMapImage] = useState<HTMLImageElement | null>(null);
-  const [activeAbilityImg, setActiveAbilityImg] = useState<HTMLImageElement | null>(null);
+  const [agentImageMap, setAgentImageMap] = useState<Record<string, HTMLImageElement>>({});
+  const [abilityImageMap, setAbilityImageMap] = useState<Record<string, HTMLImageElement>>({});
 
+  const [selectedGameId, setSelectedGameId] = useState<string>('ALL');
   const [selectedPlayer, setSelectedPlayer] = useState<string>('ALL');
   const [selectedAgent, setSelectedAgent] = useState<string>('ALL');
   const [selectedAbility, setSelectedAbility] = useState<string>('ALL');
+  const [selectedRound, setSelectedRound] = useState<string>('ALL');
+  const [localSide, setLocalSide] = useState<'ALL' | 'defender' | 'attacker'>('ALL');
   const [onlyHighRate, setOnlyHighRate] = useState<boolean>(false);
+  const [focusedZone, setFocusedZone] = useState<string | null>(null);
 
   const [showMinimap, setShowMinimap] = useState<boolean>(true);
-  const [showHeatmap, setShowHeatmap] = useState<boolean>(true);
-  const [showVectors, setShowVectors] = useState<boolean>(true);
-  const [showHotspots, setShowHotspots] = useState<boolean>(true);
-  const [showInferredRays, setShowInferredRays] = useState<boolean>(false);
+  const [markerStyle, setMarkerStyle] = useState<'observer' | 'ability'>('observer');
+  const [showUtilityZones, setShowUtilityZones] = useState<boolean>(true);
+  const [showHeatmap, setShowHeatmap] = useState<boolean>(false);
+  const [showHotspots, setShowHotspots] = useState<boolean>(false);
 
   const [view, setView] = useState<ViewTransform>({ zoom: 1, panX: 0, panY: 0 });
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const dragStartRef = useRef<{ mx: number; my: number; panX: number; panY: number } | null>(null);
 
   const [hovered, setHovered] = useState<HoveredCast | null>(null);
+  const [cursorCallout, setCursorCallout] = useState<string>('');
   const autoFocusedKeyRef = useRef<string>('');
 
   useEffect(() => {
@@ -161,7 +378,12 @@ export default function UtilityIntelligence({
 
   useEffect(() => {
     setView({ zoom: 1, panX: 0, panY: 0 });
-  }, [activeMap]);
+    setSelectedGameId('ALL');
+    setSelectedRound('ALL');
+    setLocalSide('ALL');
+    setFocusedZone(null);
+    setCursorCallout('');
+  }, [activeMap, selectedTeam]);
 
   const activeMapMeta = valMaps[activeMap.toLowerCase()] ?? null;
   const bounds = mapBounds[activeMap];
@@ -180,37 +402,120 @@ export default function UtilityIntelligence({
     };
   }, [activeMapMeta]);
 
-  // Load the selected ability's official icon for on-map hotspot badges
+  const mapCasts = useMemo(
+    () => casts.filter((c) => c.map === activeMap),
+    [casts, activeMap]
+  );
+
+  const mapGames = useMemo(() => {
+    const gameIdsWithCasts = new Set(mapCasts.map((c) => c.game_id));
+    return games
+      .filter((g) => g.map === activeMap && gameIdsWithCasts.has(g.game_id))
+      .map((g) => {
+        let label = `${g.team1_name} vs ${g.team2_name} (${g.team1_score}–${g.team2_score}) · ${g.date}`;
+        if (selectedTeam !== 'ALL') {
+          const isT1 = g.team1_name === selectedTeam;
+          const opp = isT1 ? g.team2_name : g.team1_name;
+          const myScore = isT1 ? g.team1_score : g.team2_score;
+          const oppScore = isT1 ? g.team2_score : g.team1_score;
+          label = `vs ${opp} (${myScore}–${oppScore}) · ${g.date}`;
+        }
+        return { id: g.game_id, label };
+      });
+  }, [games, mapCasts, activeMap, selectedTeam]);
+
+  const gameCasts = useMemo(() => {
+    if (selectedGameId === 'ALL') return mapCasts;
+    return mapCasts.filter((c) => c.game_id === selectedGameId);
+  }, [mapCasts, selectedGameId]);
+
+  // Preload official Agent portraits + Ability icons for this map
+  useEffect(() => {
+    if (Object.keys(valAgents).length === 0 || mapCasts.length === 0) return;
+    let cancelled = false;
+    const abilityPairs = new Map<string, string>();
+    const agentUrls = new Map<string, string>();
+
+    for (const c of mapCasts) {
+      if (!agentUrls.has(c.agent)) {
+        const agUrl = getAgentIcon(valAgents, c.agent);
+        if (agUrl) agentUrls.set(c.agent, agUrl);
+      }
+      const key = `${c.agent}|${c.ability}`;
+      if (!abilityPairs.has(key)) {
+        const abUrl = getAbilityIcon(valAgents, c.agent, c.ability);
+        if (abUrl) abilityPairs.set(key, abUrl);
+      }
+    }
+
+    Promise.all(
+      Array.from(agentUrls.entries()).map(async ([ag, url]) => {
+        const img = await loadMapImage(url);
+        return [ag, img] as const;
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      const loaded: Record<string, HTMLImageElement> = {};
+      for (const [ag, img] of entries) {
+        if (img) loaded[ag] = img;
+      }
+      setAgentImageMap((prev) => ({ ...prev, ...loaded }));
+    });
+
+    Promise.all(
+      Array.from(abilityPairs.entries()).map(async ([key, url]) => {
+        const img = await loadMapImage(url);
+        return [key, img] as const;
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      const loaded: Record<string, HTMLImageElement> = {};
+      for (const [key, img] of entries) {
+        if (img) loaded[key] = img;
+      }
+      setAbilityImageMap((prev) => ({ ...prev, ...loaded }));
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mapCasts, valAgents]);
+
   const activeAbilityIconUrl = useMemo(() => {
     if (selectedAgent === 'ALL' || selectedAbility === 'ALL') return null;
     return getAbilityIcon(valAgents, selectedAgent, selectedAbility);
   }, [valAgents, selectedAgent, selectedAbility]);
 
-  useEffect(() => {
-    let cancelled = false;
-    if (!activeAbilityIconUrl) {
-      setActiveAbilityImg(null);
-      return;
+  const rosterChips = useMemo(() => {
+    const grouped = new Map<
+      string,
+      { player: string; count: number; agents: Map<string, number> }
+    >();
+    for (const c of gameCasts) {
+      let entry = grouped.get(c.player);
+      if (!entry) {
+        entry = { player: c.player, count: 0, agents: new Map() };
+        grouped.set(c.player, entry);
+      }
+      entry.count += 1;
+      entry.agents.set(c.agent, (entry.agents.get(c.agent) ?? 0) + 1);
     }
-    loadMapImage(activeAbilityIconUrl).then((img) => {
-      if (!cancelled) setActiveAbilityImg(img);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeAbilityIconUrl]);
-
-  const mapCasts = useMemo(
-    () => casts.filter((c) => c.map === activeMap),
-    [casts, activeMap]
-  );
+    return Array.from(grouped.values())
+      .map((e) => {
+        const topAgent =
+          Array.from(e.agents.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
+        return { player: e.player, agent: topAgent, count: e.count };
+      })
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6);
+  }, [gameCasts]);
 
   const mapTopCombos = useMemo(() => {
     const map = new Map<
       string,
       { player: string; agent: string; ability: string; count: number }
     >();
-    for (const c of mapCasts) {
+    for (const c of gameCasts) {
       const key = `${c.player}|${c.agent}|${c.ability}`;
       const existing = map.get(key);
       if (existing) {
@@ -227,7 +532,7 @@ export default function UtilityIntelligence({
     return Array.from(map.values())
       .sort((a, b) => b.count - a.count)
       .slice(0, 6);
-  }, [mapCasts]);
+  }, [gameCasts]);
 
   useEffect(() => {
     const scopeKey = `${selectedTeam}|${activeMap}`;
@@ -241,34 +546,77 @@ export default function UtilityIntelligence({
   }, [selectedTeam, activeMap, mapTopCombos]);
 
   const players = useMemo(
-    () => Array.from(new Set(mapCasts.map((c) => c.player))).sort(),
-    [mapCasts]
+    () => Array.from(new Set(gameCasts.map((c) => c.player))).sort(),
+    [gameCasts]
   );
   const agents = useMemo(
-    () => Array.from(new Set(mapCasts.map((c) => c.agent))).sort(),
-    [mapCasts]
+    () => Array.from(new Set(gameCasts.map((c) => c.agent))).sort(),
+    [gameCasts]
   );
   const abilities = useMemo(
     () =>
       Array.from(
         new Set(
-          mapCasts
+          gameCasts
             .filter((c) => selectedAgent === 'ALL' || c.agent === selectedAgent)
             .map((c) => c.ability)
         )
       ).sort(),
-    [mapCasts, selectedAgent]
+    [gameCasts, selectedAgent]
+  );
+
+  const availableRounds = useMemo(
+    () => Array.from(new Set(gameCasts.map((c) => c.round))).sort((a, b) => a - b),
+    [gameCasts]
   );
 
   const visibleCasts = useMemo(() => {
-    return mapCasts.filter((c) => {
+    return gameCasts.filter((c) => {
       if (selectedPlayer !== 'ALL' && c.player !== selectedPlayer) return false;
       if (selectedAgent !== 'ALL' && c.agent !== selectedAgent) return false;
       if (selectedAbility !== 'ALL' && c.ability !== selectedAbility) return false;
+      if (localSide !== 'ALL' && c.side !== localSide) return false;
+      if (selectedRound === 'PISTOL' && c.round !== 1 && c.round !== 13) return false;
+      if (selectedRound === 'EARLY' && ![2, 3, 14, 15].includes(c.round)) return false;
+      if (
+        selectedRound === 'GUN' &&
+        !((c.round >= 4 && c.round <= 12) || (c.round >= 16 && c.round <= 24))
+      ) {
+        return false;
+      }
+      if (selectedRound === 'OT' && c.round < 25) return false;
+      if (selectedRound.startsWith('NUM:') && c.round !== Number(selectedRound.slice(4))) {
+        return false;
+      }
       if (onlyHighRate && c.rate_hz < 5) return false;
       return true;
     });
-  }, [mapCasts, selectedPlayer, selectedAgent, selectedAbility, onlyHighRate]);
+  }, [
+    gameCasts,
+    selectedPlayer,
+    selectedAgent,
+    selectedAbility,
+    localSide,
+    selectedRound,
+    onlyHighRate,
+  ]);
+
+  const stepRound = (dir: -1 | 1) => {
+    if (availableRounds.length === 0) return;
+    if (!selectedRound.startsWith('NUM:')) {
+      const target = dir > 0 ? availableRounds[0] : availableRounds[availableRounds.length - 1];
+      setSelectedRound(`NUM:${target}`);
+      return;
+    }
+    const cur = Number(selectedRound.slice(4));
+    const idx = availableRounds.indexOf(cur);
+    const nextIdx = idx + dir;
+    if (nextIdx < 0 || nextIdx >= availableRounds.length) {
+      setSelectedRound('ALL');
+    } else {
+      setSelectedRound(`NUM:${availableRounds[nextIdx]}`);
+    }
+  };
 
   const calloutStats = useMemo(() => {
     if (visibleCasts.length === 0) return [];
@@ -311,18 +659,27 @@ export default function UtilityIntelligence({
   }, [visibleCasts]);
 
   const isFilteredToSpecific =
+    selectedGameId !== 'ALL' ||
     selectedPlayer !== 'ALL' ||
     selectedAgent !== 'ALL' ||
-    selectedAbility !== 'ALL';
+    selectedAbility !== 'ALL' ||
+    selectedRound !== 'ALL' ||
+    localSide !== 'ALL';
 
   const resetToAll = () => {
+    setSelectedGameId('ALL');
     setSelectedPlayer('ALL');
     setSelectedAgent('ALL');
     setSelectedAbility('ALL');
+    setSelectedRound('ALL');
+    setLocalSide('ALL');
+    setFocusedZone(null);
+    setView({ zoom: 1, panX: 0, panY: 0 });
   };
 
   const applyZoomAt = (nextZoomRaw: number, cx: number, cy: number) => {
     const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, nextZoomRaw));
+    if (nextZoom <= 1) setFocusedZone(null);
     setView((prev) => {
       if (nextZoom <= 1) return { zoom: 1, panX: 0, panY: 0 };
       const wx = (cx - prev.panX) / prev.zoom;
@@ -335,6 +692,25 @@ export default function UtilityIntelligence({
     });
   };
 
+  const focusOnCallout = (spot: { zone: string; cx: number; cy: number }) => {
+    if (!bounds) return;
+    if (focusedZone === spot.zone && view.zoom > 1.2) {
+      setView({ zoom: 1, panX: 0, panY: 0 });
+      setFocusedZone(null);
+      return;
+    }
+    const useMinimap = Boolean(showMinimap && activeMapMeta && mapImage);
+    const proj = makeProjector(CANVAS_SIZE, useMinimap ? activeMapMeta : null, bounds);
+    const { px, py } = proj.toCanvas(spot.cx, spot.cy);
+    const targetZoom = 3.6;
+    setView({
+      zoom: targetZoom,
+      panX: clampPan(CANVAS_SIZE / 2 - px * targetZoom, targetZoom, CANVAS_SIZE),
+      panY: clampPan(CANVAS_SIZE / 2 - py * targetZoom, targetZoom, CANVAS_SIZE),
+    });
+    setFocusedZone(spot.zone);
+  };
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -343,10 +719,13 @@ export default function UtilityIntelligence({
       const rect = canvas.getBoundingClientRect();
       const mx = ((e.clientX - rect.left) / rect.width) * CANVAS_SIZE;
       const my = ((e.clientY - rect.top) / rect.height) * CANVAS_SIZE;
-      const factor = e.deltaY < 0 ? 1.2 : 1 / 1.2;
+      const factor = e.deltaY < 0 ? 1.25 : 1 / 1.25;
       setView((prev) => {
         const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, prev.zoom * factor));
-        if (nextZoom <= 1) return { zoom: 1, panX: 0, panY: 0 };
+        if (nextZoom <= 1) {
+          setFocusedZone(null);
+          return { zoom: 1, panX: 0, panY: 0 };
+        }
         const wx = (mx - prev.panX) / prev.zoom;
         const wy = (my - prev.panY) / prev.zoom;
         return {
@@ -362,7 +741,7 @@ export default function UtilityIntelligence({
 
   const takeaway = useMemo(() => {
     if (visibleCasts.length === 0) {
-      return 'No casts match this filter. Try switching map or resetting filters.';
+      return 'No casts match this filter. Try switching match, round, or resetting filters.';
     }
     const topZone = calloutStats[0];
     const atk = visibleCasts.filter((c) => c.side === 'attacker').length;
@@ -379,25 +758,105 @@ export default function UtilityIntelligence({
     const subject =
       selectedPlayer !== 'ALL' && selectedAbility !== 'ALL'
         ? `${selectedPlayer}'s ${formatLabel(selectedAbility)}`
-        : selectedAbility !== 'ALL'
-          ? `${formatLabel(selectedAbility)}`
-          : `${selectedTeam === 'ALL' ? 'Combined' : selectedTeam} utility`;
+        : selectedPlayer !== 'ALL'
+          ? `${selectedPlayer}'s utility`
+          : selectedAbility !== 'ALL'
+            ? `${formatLabel(selectedAbility)}`
+            : `${selectedTeam === 'ALL' ? 'Combined' : selectedTeam} utility`;
+
+    const roundText =
+      selectedRound === 'PISTOL'
+        ? ' in Pistol Rounds'
+        : selectedRound === 'EARLY'
+          ? ' in Anti-Eco/Bonus Rounds'
+          : selectedRound === 'GUN'
+            ? ' in Gun Rounds'
+            : selectedRound === 'OT'
+              ? ' in Overtime'
+              : selectedRound.startsWith('NUM:')
+                ? ` in Round ${selectedRound.slice(4)}`
+                : '';
 
     if (topZone) {
-      return `${subject} on ${formatLabel(activeMap)} is ${sideLean}, peaking at ${
+      return `${subject} on ${formatLabel(activeMap)}${roundText} is ${sideLean}, peaking at ${
         topZone.zone
       } (${topZone.pct}% of casts, n = ${topZone.count}).`;
     }
-    return `${subject} on ${formatLabel(activeMap)} is ${sideLean} (n = ${visibleCasts.length}).`;
+    return `${subject} on ${formatLabel(activeMap)}${roundText} is ${sideLean} (n = ${visibleCasts.length}).`;
   }, [
     visibleCasts,
     calloutStats,
     selectedPlayer,
     selectedAbility,
+    selectedRound,
     selectedTeam,
     activeMap,
   ]);
 
+  const counterRead = useMemo(() => {
+    if (visibleCasts.length === 0) return null;
+    const top = calloutStats[0];
+    const second = calloutStats[1];
+    const atk = visibleCasts.filter((c) => c.side === 'attacker').length;
+    const def = visibleCasts.length - atk;
+    const defPct = Math.round((def / visibleCasts.length) * 100);
+    const atkPct = 100 - defPct;
+    const subject =
+      selectedPlayer !== 'ALL' && selectedAbility !== 'ALL'
+        ? `${selectedPlayer}'s ${formatLabel(selectedAbility)}`
+        : selectedPlayer !== 'ALL'
+          ? `${selectedPlayer}`
+          : selectedAbility !== 'ALL'
+            ? formatLabel(selectedAbility)
+            : 'Their utility';
+
+    if (selectedGameId !== 'ALL' && selectedRound.startsWith('NUM:')) {
+      const rd = selectedRound.slice(4);
+      return {
+        tag: `ROUND ${rd} REPLAY`,
+        headline: `${visibleCasts.length} casts logged around ${top?.zone ?? formatLabel(activeMap)}`,
+        action: `Use < and > to step through adjacent rounds in this match and see whether ${subject} repeats this ${
+          top?.zone ?? 'zone'
+        } protocol or adapts mid-half.`,
+      };
+    }
+
+    if (defPct >= 60 && top) {
+      return {
+        tag: 'COUNTER DEFENSE',
+        headline: `${subject} anchors ${top.zone} (${top.pct}% · n = ${top.count})`,
+        action: `Expect early stall utility at ${top.zone}${
+          second ? ` and ${second.zone}` : ''
+        }. Default for 15–20 s to bait this util out before committing, or fast-hit the opposite lane while their anchor is tied up.`,
+      };
+    }
+
+    if (atkPct >= 60 && top) {
+      return {
+        tag: 'COUNTER ATTACK',
+        headline: `${subject} stages heavily from ${top.zone} (${top.pct}% · n = ${top.count})`,
+        action: `Pre-place early info or anti-flash utility toward ${top.zone}. Once you hear this cast, call an early rotation before the full execute lands.`,
+      };
+    }
+
+    return {
+      tag: 'TACTICAL READ',
+      headline: `Balanced utility (${defPct}% Def / ${atkPct}% Atk) centered on ${top?.zone ?? formatLabel(activeMap)}`,
+      action: `Flip the Def / Atk switch above the map to separate their site-hold anchors from their Attack executes around ${
+        top?.zone ?? 'key choke points'
+      }.`,
+    };
+  }, [
+    visibleCasts,
+    calloutStats,
+    selectedPlayer,
+    selectedAbility,
+    selectedGameId,
+    selectedRound,
+    activeMap,
+  ]);
+
+  // Render clean VALORANT Observer Minimap
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !bounds) return;
@@ -410,7 +869,11 @@ export default function UtilityIntelligence({
     canvas.height = size * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    ctx.fillStyle = '#0a0d12';
+    // Subtle observer slate backdrop
+    const bgGrad = ctx.createRadialGradient(size / 2, size / 2, 40, size / 2, size / 2, size * 0.72);
+    bgGrad.addColorStop(0, '#141923');
+    bgGrad.addColorStop(1, '#0b0e14');
+    ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, size, size);
 
     const useMinimap = Boolean(showMinimap && activeMapMeta && mapImage);
@@ -430,11 +893,11 @@ export default function UtilityIntelligence({
 
     if (proj.mode === 'minimap' && mapImage && activeMapMeta) {
       ctx.save();
-      ctx.globalAlpha = 0.78;
+      ctx.globalAlpha = 0.92;
       ctx.drawImage(mapImage, proj.pad, proj.pad, proj.drawSize, proj.drawSize);
       ctx.restore();
     } else if (proj.mode === 'bounds') {
-      ctx.strokeStyle = 'rgba(57, 152, 255, 0.22)';
+      ctx.strokeStyle = 'rgba(100, 226, 200, 0.24)';
       ctx.lineWidth = 1 / view.zoom;
       ctx.strokeRect(proj.ox, size - proj.oy - proj.drawH, proj.drawW, proj.drawH);
     }
@@ -442,24 +905,19 @@ export default function UtilityIntelligence({
     if (showHeatmap && visibleCasts.length > 0) {
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      const baseRadius = visibleCasts.length > 500 ? 17 : 24;
+      const baseRadius = visibleCasts.length > 500 ? 15 : 21;
       const radius = baseRadius / Math.pow(view.zoom, 0.45);
-      const alpha = Math.max(
-        0.035,
-        Math.min(0.28, 18 / Math.sqrt(visibleCasts.length))
-      );
+      const alpha = Math.max(0.025, Math.min(0.18, 12 / Math.sqrt(visibleCasts.length)));
 
       for (const c of visibleCasts) {
         const { px, py } = proj.toCanvas(c.x, c.y);
         const grad = ctx.createRadialGradient(px, py, 0, px, py, radius);
         if (c.side === 'attacker') {
-          grad.addColorStop(0, `rgba(242, 95, 107, ${alpha})`);
-          grad.addColorStop(0.55, `rgba(245, 185, 66, ${alpha * 0.5})`);
-          grad.addColorStop(1, 'rgba(242, 95, 107, 0)');
+          grad.addColorStop(0, `rgba(232, 91, 100, ${alpha})`);
+          grad.addColorStop(1, 'rgba(232, 91, 100, 0)');
         } else {
-          grad.addColorStop(0, `rgba(57, 152, 255, ${alpha})`);
-          grad.addColorStop(0.55, `rgba(45, 212, 164, ${alpha * 0.5})`);
-          grad.addColorStop(1, 'rgba(57, 152, 255, 0)');
+          grad.addColorStop(0, `rgba(100, 226, 200, ${alpha})`);
+          grad.addColorStop(1, 'rgba(100, 226, 200, 0)');
         }
         ctx.fillStyle = grad;
         ctx.beginPath();
@@ -470,149 +928,160 @@ export default function UtilityIntelligence({
     }
     ctx.restore();
 
-    const step =
-      visibleCasts.length > 1000 ? Math.ceil(visibleCasts.length / 1000) : 1;
+    // Official minimaps already include clean native A / B / C callouts
 
-    if (showInferredRays) {
-      ctx.save();
-      ctx.strokeStyle = 'rgba(245, 185, 66, 0.5)';
-      ctx.lineWidth = 1.15;
-      ctx.setLineDash([4, 4]);
-      const rayGameUnits = 1100;
-      for (let i = 0; i < visibleCasts.length; i += step) {
-        const c = visibleCasts[i];
-        const start = toScreen(c.x, c.y);
-        const end = toScreen(
-          c.x + c.vx * rayGameUnits,
-          c.y + c.vy * rayGameUnits
+    const mergeRadius = view.zoom >= 4.5 ? 8 : view.zoom >= 2.8 ? 14 : view.zoom >= 1.8 ? 22 : 34;
+    const clusters = buildIconClusters(
+      visibleCasts,
+      toScreen,
+      proj.toUnitVector,
+      mergeRadius
+    );
+    clustersRef.current = clusters;
+
+    // Layer 1: In-game Smoke Spheres & Clean Utility Placement Markers
+    if (showUtilityZones) {
+      const showNonSmokeChips = clusters.length <= 16 || view.zoom >= 1.8;
+      for (const cl of clusters) {
+        const isSmoke = isSmokeAbility(cl.ability);
+        const offset = (isSmoke ? 32 : 28) * Math.sqrt(view.zoom);
+        const ux = cl.sx + cl.ux * offset;
+        const uy = cl.sy + cl.uy * offset;
+        const abImg = abilityImageMap[`${cl.agent}|${cl.ability}`];
+
+        if (isSmoke) {
+          const domeR = (14 + Math.min(6, Math.sqrt(cl.count))) * Math.pow(view.zoom, 0.35);
+          ctx.save();
+          ctx.fillStyle = 'rgba(24, 26, 32, 0.78)';
+          ctx.beginPath();
+          ctx.arc(ux, uy, domeR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle =
+            cl.side === 'attacker'
+              ? 'rgba(232, 91, 100, 0.4)'
+              : 'rgba(100, 226, 200, 0.4)';
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+          ctx.restore();
+        } else if (markerStyle === 'observer' && abImg && showNonSmokeChips) {
+          ctx.save();
+          ctx.fillStyle = 'rgba(18, 24, 26, 0.88)';
+          ctx.beginPath();
+          ctx.arc(ux, uy, 8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle =
+            cl.side === 'attacker'
+              ? 'rgba(232, 91, 100, 0.55)'
+              : 'rgba(100, 226, 200, 0.55)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.drawImage(abImg, ux - 5, uy - 5, 10, 10);
+          ctx.restore();
+        }
+      }
+    }
+
+    // Layer 2: Observer Teardrop Agent Tokens OR Clean Ability Badges
+    for (const cl of clusters) {
+      const badgeR = cl.count >= 10 ? 12.5 : cl.count >= 3 ? 11.2 : 10;
+      if (markerStyle === 'observer') {
+        drawObserverTeardrop(
+          ctx,
+          cl.sx,
+          cl.sy,
+          cl.ux,
+          cl.uy,
+          badgeR,
+          cl.side,
+          agentImageMap[cl.agent],
+          cl.agent.slice(0, 2).toUpperCase(),
+          cl.count
         );
+      } else {
+        const isAtk = cl.side === 'attacker';
+        const ringColor = isAtk ? '#e85b64' : '#64e2c8';
+        const abImg = abilityImageMap[`${cl.agent}|${cl.ability}`];
+        ctx.save();
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+        ctx.shadowBlur = 6;
+        ctx.fillStyle = '#121720';
         ctx.beginPath();
-        ctx.moveTo(start.sx, start.sy);
-        ctx.lineTo(end.sx, end.sy);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-
-    if (showVectors) {
-      const tickLen = 13 + (view.zoom - 1) * 3;
-      const dotR = 2.5 + (view.zoom - 1) * 0.45;
-      for (let i = 0; i < visibleCasts.length; i += step) {
-        const c = visibleCasts[i];
-        const { sx, sy } = toScreen(c.x, c.y);
-        if (sx < -24 || sx > size + 24 || sy < -24 || sy > size + 24) continue;
-        const { ux, uy } = proj.toUnitVector(c.vx, c.vy);
-        const color = c.side === 'attacker' ? '#f25f6b' : '#3998ff';
-
-        ctx.strokeStyle =
-          c.side === 'attacker'
-            ? 'rgba(242, 95, 107, 0.82)'
-            : 'rgba(57, 152, 255, 0.82)';
-        ctx.lineWidth = 1.3;
-        ctx.beginPath();
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(sx + ux * tickLen, sy + uy * tickLen);
-        ctx.stroke();
-
-        ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.arc(sx, sy, dotR, 0, Math.PI * 2);
+        ctx.arc(cl.sx, cl.sy, badgeR, 0, Math.PI * 2);
         ctx.fill();
+        ctx.shadowColor = 'transparent';
+        ctx.strokeStyle = ringColor;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        if (abImg) {
+          const s = badgeR * 1.25;
+          ctx.drawImage(abImg, cl.sx - s / 2, cl.sy - s / 2, s, s);
+        }
+        ctx.restore();
       }
     }
 
-    // Bold VALORANT Red Teardrop Site Pins (A / B / C)
-    if (proj.mode === 'minimap' && activeMapMeta) {
-      const siteCallouts = activeMapMeta.callouts.filter(
-        (c) =>
-          c.regionName.toLowerCase() === 'site' &&
-          ['A', 'B', 'C'].includes(c.superRegionName)
-      );
-      for (const s of siteCallouts) {
-        const { sx, sy } = toScreen(s.location.x, s.location.y);
-        if (sx < -24 || sx > size + 24 || sy < -24 || sy > size + 24) continue;
-        drawSitePin(ctx, sx, sy, s.superRegionName);
-      }
-    }
-
-    // VALORANT-Style Tactical Reticle + High-Contrast Callout Tags + Ability Icon
+    // Optional Top-3 Zone Callout Tags (off by default for clean observer look)
     if (showHotspots && calloutStats.length > 0) {
       calloutStats.slice(0, 3).forEach((spot, idx) => {
         const { sx, sy } = toScreen(spot.cx, spot.cy);
         if (sx < -40 || sx > size + 40 || sy < -40 || sy > size + 40) return;
 
-        // Tactical reticle at centroid
-        ctx.save();
-        ctx.strokeStyle = 'rgba(238, 242, 248, 0.75)';
-        ctx.lineWidth = 1.2;
-        ctx.strokeRect(sx - 6, sy - 6, 12, 12);
-        ctx.fillStyle = '#ff4655';
-        ctx.fillRect(sx - 2, sy - 2, 4, 4);
-        ctx.restore();
-
         const label = `${spot.zone.toUpperCase()}  ${spot.pct}%`;
-        ctx.font = '700 10.5px "Space Grotesk", Inter, sans-serif';
+        ctx.font = '700 10px "Space Grotesk", Inter, sans-serif';
         const textW = ctx.measureText(label).width;
-        const hasIcon = Boolean(activeAbilityImg);
-        const iconBox = hasIcon ? 20 : 0;
-        const tagW = textW + 16 + iconBox;
-        const tagH = 22;
-        const rx = Math.min(size - tagW - 8, Math.max(8, sx + 10));
-        const ry = Math.min(size - 38 - tagH, Math.max(8, sy - tagH / 2));
+        const tagW = textW + 16;
+        const tagH = 20;
+        const rx = Math.min(size - tagW - 8, Math.max(8, sx + 14));
+        const ry = Math.min(size - 44 - tagH, Math.max(8, sy - tagH - 6));
 
-        // High-contrast light tactical tag (matching reference style)
         ctx.save();
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
-        ctx.shadowBlur = 8;
-        ctx.fillStyle = idx === 0 ? '#eef2f8' : 'rgba(226, 232, 240, 0.9)';
+        ctx.fillStyle =
+          focusedZone === spot.zone
+            ? '#64e2c8'
+            : idx === 0
+              ? 'rgba(238, 242, 248, 0.92)'
+              : 'rgba(20, 24, 33, 0.88)';
         ctx.beginPath();
-        ctx.roundRect(rx, ry, tagW, tagH, 3);
+        ctx.roundRect(rx, ry, tagW, tagH, 4);
         ctx.fill();
-        ctx.restore();
-
-        // Dark left icon badge if an official ability icon is loaded
-        if (hasIcon && activeAbilityImg) {
-          ctx.fillStyle = '#111622';
-          ctx.beginPath();
-          ctx.roundRect(rx, ry, iconBox, tagH, [3, 0, 0, 3]);
-          ctx.fill();
-          ctx.drawImage(activeAbilityImg, rx + 3, ry + 4, 14, 14);
-        } else {
-          ctx.fillStyle = idx === 0 ? '#ff4655' : '#3998ff';
-          ctx.fillRect(rx, ry, 3, tagH);
-        }
-
-        ctx.fillStyle = '#0d1016';
+        ctx.fillStyle =
+          focusedZone === spot.zone || idx === 0 ? '#0d1016' : '#eef2f8';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(label, rx + iconBox + 8, ry + tagH / 2 + 0.5);
+        ctx.fillText(label, rx + 8, ry + tagH / 2 + 0.5);
+        ctx.restore();
       });
-      ctx.textBaseline = 'alphabetic';
     }
 
-    ctx.fillStyle = 'rgba(10, 13, 18, 0.86)';
-    ctx.fillRect(0, size - 28, size, 28);
-    ctx.fillStyle = '#8a94a8';
-    ctx.font = '600 10.5px "JetBrains Mono", monospace';
-    ctx.textAlign = 'left';
-    const hint =
-      view.zoom > 1
-        ? `ZOOM ${Math.round(view.zoom * 100)}% · DRAG TO PAN · SCROLL TO ZOOM`
-        : 'SCROLL TO ZOOM · HOVER ANY CAST TO INSPECT';
-    ctx.fillText(`${activeMap.toUpperCase()}  ·  ${hint}`, 14, size - 10);
+    // Clean in-game style bottom callout label (e.g., "A Lobby")
+    const bottomTitle =
+      hovered?.callout || cursorCallout || calloutStats[0]?.zone || formatLabel(activeMap);
+    ctx.save();
+    ctx.font = '600 14px "Space Grotesk", Inter, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.8)';
+    ctx.shadowBlur = 8;
+    ctx.fillStyle = '#eef2f8';
+    ctx.fillText(bottomTitle, size / 2, size - 18);
+    ctx.restore();
   }, [
     bounds,
     visibleCasts,
     calloutStats,
     showHeatmap,
-    showVectors,
+    markerStyle,
+    showUtilityZones,
     showHotspots,
-    showInferredRays,
     showMinimap,
     activeMap,
     activeMapMeta,
     mapImage,
-    activeAbilityImg,
+    agentImageMap,
+    abilityImageMap,
+    focusedZone,
+    hovered,
+    cursorCallout,
     view,
   ]);
 
@@ -652,29 +1121,45 @@ export default function UtilityIntelligence({
       return;
     }
 
-    if (visibleCasts.length === 0) return;
-    const useMinimap = Boolean(showMinimap && activeMapMeta && mapImage);
-    const proj = makeProjector(CANVAS_SIZE, useMinimap ? activeMapMeta : null, bounds);
+    // Update bottom callout label based on cursor position over map
+    if (activeMapMeta && activeMapMeta.callouts.length > 0) {
+      const proj = makeProjector(CANVAS_SIZE, activeMapMeta, bounds);
+      let bestZone = '';
+      let bestD = Infinity;
+      for (const c of activeMapMeta.callouts) {
+        const p = proj.toCanvas(c.location.x, c.location.y);
+        const sx = p.px * view.zoom + view.panX;
+        const sy = p.py * view.zoom + view.panY;
+        const d = (sx - mx) ** 2 + (sy - my) ** 2;
+        if (d < bestD) {
+          bestD = d;
+          bestZone = formatCalloutName(c);
+        }
+      }
+      if (bestZone) setCursorCallout(bestZone);
+    }
 
-    let closest: AbilityCast | null = null;
-    let bestDistSq = 14 * 14;
-    for (const c of visibleCasts) {
-      const p = proj.toCanvas(c.x, c.y);
-      const sx = p.px * view.zoom + view.panX;
-      const sy = p.py * view.zoom + view.panY;
-      const dSq = (sx - mx) ** 2 + (sy - my) ** 2;
+    const clusters = clustersRef.current;
+    if (clusters.length === 0) return;
+
+    let closest: IconCluster | null = null;
+    let bestDistSq = 18 * 18;
+    for (let i = clusters.length - 1; i >= 0; i--) {
+      const cl = clusters[i];
+      const dSq = (cl.sx - mx) ** 2 + (cl.sy - my) ** 2;
       if (dSq < bestDistSq) {
         bestDistSq = dSq;
-        closest = c;
+        closest = cl;
       }
     }
 
     if (closest) {
       setHovered({
-        cast: closest,
+        cast: closest.sample,
+        count: closest.count,
         callout: getNearestCallout(
-          closest.x,
-          closest.y,
+          closest.sample.x,
+          closest.sample.y,
           activeMapMeta?.callouts ?? [],
           bounds
         ),
@@ -688,7 +1173,6 @@ export default function UtilityIntelligence({
 
   return (
     <div className="utility-layout">
-      {/* Darkened Map Artwork Banner */}
       <div
         className="map-banner-header"
         style={
@@ -705,6 +1189,7 @@ export default function UtilityIntelligence({
         </div>
       </div>
 
+      {/* Sub-filter bar */}
       <div className="subfilter-bar card">
         <div className="filter-group">
           <select
@@ -715,6 +1200,22 @@ export default function UtilityIntelligence({
             {mapCounts.map(([m, count]) => (
               <option key={m} value={m}>
                 {formatLabel(m)} ({count} casts)
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="select-input"
+            value={selectedGameId}
+            onChange={(e) => {
+              setSelectedGameId(e.target.value);
+              setSelectedRound('ALL');
+            }}
+          >
+            <option value="ALL">All Matches ({mapGames.length})</option>
+            {mapGames.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.label}
               </option>
             ))}
           </select>
@@ -761,14 +1262,68 @@ export default function UtilityIntelligence({
             ))}
           </select>
 
+          <div className="round-stepper">
+            <button
+              type="button"
+              className="stepper-btn"
+              onClick={() => stepRound(-1)}
+              title="Previous Round"
+            >
+              <ChevronLeft size={14} />
+            </button>
+            <select
+              className="select-input"
+              value={selectedRound}
+              onChange={(e) => setSelectedRound(e.target.value)}
+            >
+              <option value="ALL">All Rounds ({availableRounds.length})</option>
+              <optgroup label="Round Phases">
+                <option value="PISTOL">Pistol Rounds (Rd 1 &amp; 13)</option>
+                <option value="EARLY">Anti-Eco / Bonus (Rd 2–3, 14–15)</option>
+                <option value="GUN">Gun Rounds (Rd 4–12, 16–24)</option>
+                <option value="OT">Overtime (Rd 25+)</option>
+              </optgroup>
+              <optgroup label="Specific Round">
+                {availableRounds.map((r) => (
+                  <option key={r} value={`NUM:${r}`}>
+                    Round {r}{r === 1 || r === 13 ? ' (Pistol)' : ''}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+            <button
+              type="button"
+              className="stepper-btn"
+              onClick={() => stepRound(1)}
+              title="Next Round"
+            >
+              <ChevronRight size={14} />
+            </button>
+          </div>
+
           {isFilteredToSpecific && (
-            <button className="toggle-chip" onClick={resetToAll} title="Show all casts on map">
-              <RotateCcw size={12} /> Show All
+            <button className="toggle-chip" onClick={resetToAll} title="Reset all map filters">
+              <RotateCcw size={12} /> Reset
             </button>
           )}
         </div>
 
         <div className="toggle-group">
+          <button
+            className={`toggle-chip ${markerStyle === 'observer' ? 'active' : ''}`}
+            onClick={() =>
+              setMarkerStyle((m) => (m === 'observer' ? 'ability' : 'observer'))
+            }
+          >
+            {markerStyle === 'observer' ? <Users size={13} /> : <Sparkles size={13} />}
+            {markerStyle === 'observer' ? 'Observer Tokens' : 'Ability Icons'}
+          </button>
+          <button
+            className={`toggle-chip ${showUtilityZones ? 'active' : ''}`}
+            onClick={() => setShowUtilityZones((v) => !v)}
+          >
+            <Target size={13} /> Smokes &amp; Util <span className="tag-inf">INF</span>
+          </button>
           <button
             className={`toggle-chip ${showMinimap ? 'active' : ''}`}
             onClick={() => setShowMinimap((v) => !v)}
@@ -776,28 +1331,16 @@ export default function UtilityIntelligence({
             <MapIcon size={13} /> Minimap
           </button>
           <button
-            className={`toggle-chip ${showHotspots ? 'active' : ''}`}
-            onClick={() => setShowHotspots((v) => !v)}
-          >
-            <MapPin size={13} /> Top Zones
-          </button>
-          <button
             className={`toggle-chip ${showHeatmap ? 'active' : ''}`}
             onClick={() => setShowHeatmap((v) => !v)}
           >
-            <Flame size={13} /> Heatmap <span className="tag-obs">OBS</span>
+            <Flame size={13} /> Heatmap
           </button>
           <button
-            className={`toggle-chip ${showVectors ? 'active' : ''}`}
-            onClick={() => setShowVectors((v) => !v)}
+            className={`toggle-chip ${showHotspots ? 'active' : ''}`}
+            onClick={() => setShowHotspots((v) => !v)}
           >
-            <Compass size={13} /> Cast + Aim <span className="tag-obs">OBS</span>
-          </button>
-          <button
-            className={`toggle-chip ${showInferredRays ? 'active-amber' : ''}`}
-            onClick={() => setShowInferredRays((v) => !v)}
-          >
-            <Target size={13} /> Projected Rays <span className="tag-inf">INF</span>
+            <MapPin size={13} /> Zone Tags
           </button>
           <button
             className={`toggle-chip ${onlyHighRate ? 'active' : ''}`}
@@ -808,6 +1351,7 @@ export default function UtilityIntelligence({
         </div>
       </div>
 
+      {/* Main Split */}
       <div className="utility-grid">
         <div className="card canvas-card">
           <div className="canvas-header">
@@ -826,24 +1370,101 @@ export default function UtilityIntelligence({
                 <div className="card-title">
                   {selectedPlayer !== 'ALL' && selectedAbility !== 'ALL'
                     ? `${selectedPlayer} · ${formatLabel(selectedAbility)}`
-                    : 'Tactical Spatial Map'}
+                    : selectedPlayer !== 'ALL'
+                      ? `${selectedPlayer} · All Abilities`
+                      : 'Observer Tactical Minimap'}
                 </div>
                 <div className="card-sub" style={{ marginBottom: 0 }}>
-                  Blue = Defense · Red = Attack · Callout Tags = Top 3 Clusters
+                  Teal = Defense · Coral = Attack · Pointer = Facing · Dark spheres = Smokes
                 </div>
               </div>
             </div>
-            <span className="badge accent">
-              n = {visibleCasts.length.toLocaleString()} casts
-            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              {selectedGameId !== 'ALL' && (
+                <span
+                  className="badge"
+                  style={{ color: '#64e2c8', borderColor: 'rgba(100,226,200,0.4)' }}
+                >
+                  REPLAY MODE
+                </span>
+              )}
+              <span className="badge accent">
+                n = {visibleCasts.length.toLocaleString()} casts
+              </span>
+            </div>
           </div>
 
-          {!isFilteredToSpecific && visibleCasts.length > 400 && (
-            <div className="density-hint">
-              Showing all {visibleCasts.length.toLocaleString()} casts at once — click any
-              setup on the right to isolate a single player &amp; ability.
+          <div className="quick-bar">
+            <div className="roster-strip">
+              <button
+                type="button"
+                className={`roster-chip ${selectedPlayer === 'ALL' ? 'active' : ''}`}
+                onClick={() => {
+                  setSelectedPlayer('ALL');
+                  setSelectedAgent('ALL');
+                  setSelectedAbility('ALL');
+                }}
+              >
+                All Roster
+              </button>
+              {rosterChips.map((p) => {
+                const agIcon = getAgentIcon(valAgents, p.agent);
+                const active = selectedPlayer === p.player;
+                return (
+                  <button
+                    key={p.player}
+                    type="button"
+                    className={`roster-chip ${active ? 'active' : ''}`}
+                    onClick={() => {
+                      if (active) {
+                        setSelectedPlayer('ALL');
+                        setSelectedAgent('ALL');
+                        setSelectedAbility('ALL');
+                      } else {
+                        setSelectedPlayer(p.player);
+                        setSelectedAgent('ALL');
+                        setSelectedAbility('ALL');
+                      }
+                    }}
+                  >
+                    {agIcon && (
+                      <img
+                        src={agIcon}
+                        alt={p.agent}
+                        className="agent-avatar"
+                        style={{ width: 18, height: 18 }}
+                      />
+                    )}
+                    <span>{p.player}</span>
+                  </button>
+                );
+              })}
             </div>
-          )}
+
+            <div className="side-segmented">
+              <button
+                type="button"
+                className={localSide === 'ALL' ? 'active' : ''}
+                onClick={() => setLocalSide('ALL')}
+              >
+                Both
+              </button>
+              <button
+                type="button"
+                className={localSide === 'defender' ? 'active def' : ''}
+                onClick={() => setLocalSide('defender')}
+              >
+                Def
+              </button>
+              <button
+                type="button"
+                className={localSide === 'attacker' ? 'active atk' : ''}
+                onClick={() => setLocalSide('attacker')}
+              >
+                Atk
+              </button>
+            </div>
+          </div>
 
           <div className="canvas-wrap" style={{ position: 'relative' }}>
             <canvas
@@ -859,6 +1480,7 @@ export default function UtilityIntelligence({
               onMouseLeave={() => {
                 handleMouseUpOrLeave();
                 setHovered(null);
+                setCursorCallout('');
               }}
             />
 
@@ -866,7 +1488,7 @@ export default function UtilityIntelligence({
               <button
                 className="zoom-btn"
                 title="Zoom In"
-                onClick={() => applyZoomAt(view.zoom * 1.35, CANVAS_SIZE / 2, CANVAS_SIZE / 2)}
+                onClick={() => applyZoomAt(view.zoom * 1.45, CANVAS_SIZE / 2, CANVAS_SIZE / 2)}
                 disabled={view.zoom >= MAX_ZOOM}
               >
                 <ZoomIn size={14} />
@@ -875,7 +1497,7 @@ export default function UtilityIntelligence({
               <button
                 className="zoom-btn"
                 title="Zoom Out"
-                onClick={() => applyZoomAt(view.zoom / 1.35, CANVAS_SIZE / 2, CANVAS_SIZE / 2)}
+                onClick={() => applyZoomAt(view.zoom / 1.45, CANVAS_SIZE / 2, CANVAS_SIZE / 2)}
                 disabled={view.zoom <= MIN_ZOOM}
               >
                 <ZoomOut size={14} />
@@ -884,7 +1506,10 @@ export default function UtilityIntelligence({
                 <button
                   className="zoom-btn"
                   title="Reset View"
-                  onClick={() => setView({ zoom: 1, panX: 0, panY: 0 })}
+                  onClick={() => {
+                    setView({ zoom: 1, panX: 0, panY: 0 });
+                    setFocusedZone(null);
+                  }}
                 >
                   <Maximize2 size={13} />
                 </button>
@@ -922,19 +1547,37 @@ export default function UtilityIntelligence({
                   <span>{formatLabel(hovered.cast.ability)}</span>
                 </div>
                 <div className="ct-meta">
-                  {hovered.callout} · {hovered.cast.side === 'defender' ? 'Defense' : 'Attack'} · Rd{' '}
-                  {hovered.cast.round}
+                  {hovered.count > 1
+                    ? `${hovered.count} casts · ${hovered.callout} · ${
+                        hovered.cast.side === 'defender' ? 'Defense' : 'Attack'
+                      }`
+                    : `${hovered.callout} · ${
+                        hovered.cast.side === 'defender' ? 'Defense' : 'Attack'
+                      } · Rd ${hovered.cast.round}`}
                 </div>
               </div>
             )}
           </div>
 
+          {counterRead && (
+            <div className="counter-box">
+              <div className="counter-head">
+                <span className="counter-tag">
+                  <Zap size={12} /> {counterRead.tag}
+                </span>
+                <strong>{counterRead.headline}</strong>
+              </div>
+              <p>{counterRead.action}</p>
+            </div>
+          )}
+
           <div className="method-note">
             <Info size={14} style={{ flexShrink: 0, marginTop: 2 }} />
             <span>
-              <strong>Observed vs. Inferred:</strong> Dots and aim ticks come directly from
-              GRID 3D ability supplements projected onto Riot's map transform. Projected rays
-              extend 11 m along the aim vector as a directional estimate only.
+              <strong>Observed vs. Inferred:</strong> Agent teardrop positions and facing
+              pointers are observed directly from GRID 3D ability supplements. Smoke spheres
+              and utility chips are projected slightly ahead along the aim vector for visual
+              clarity.
             </span>
           </div>
         </div>
@@ -964,27 +1607,36 @@ export default function UtilityIntelligence({
           <div className="card">
             <div className="card-title">Top Cast Callouts</div>
             <div className="card-sub">
-              Exact {formatLabel(activeMap)} zones where this utility is cast most
+              Click any zone to auto-zoom straight into that choke point
             </div>
             <div className="sector-list">
-              {calloutStats.map((s, idx) => (
-                <div key={s.zone} className="sector-row">
-                  <div className="sector-meta">
-                    <span>
-                      <strong style={{ color: idx === 0 ? '#60b0ff' : '#8a94a8', marginRight: 6 }}>
-                        #{idx + 1}
+              {calloutStats.map((s, idx) => {
+                const isFocused = focusedZone === s.zone;
+                return (
+                  <button
+                    key={s.zone}
+                    type="button"
+                    className={`callout-row-btn ${isFocused ? 'focused' : ''}`}
+                    onClick={() => focusOnCallout(s)}
+                  >
+                    <div className="sector-meta">
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <strong style={{ color: idx === 0 ? '#64e2c8' : '#8a94a8' }}>
+                          #{idx + 1}
+                        </strong>
+                        <span>{s.zone}</span>
+                        <Crosshair size={11} className="callout-zoom-icon" />
+                      </span>
+                      <strong>
+                        {s.pct}% <small>({s.count})</small>
                       </strong>
-                      {s.zone}
-                    </span>
-                    <strong>
-                      {s.pct}% <small>({s.count})</small>
-                    </strong>
-                  </div>
-                  <div className="sector-bar-track">
-                    <div className="sector-bar-fill" style={{ width: `${s.pct}%` }} />
-                  </div>
-                </div>
-              ))}
+                    </div>
+                    <div className="sector-bar-track">
+                      <div className="sector-bar-fill" style={{ width: `${s.pct}%` }} />
+                    </div>
+                  </button>
+                );
+              })}
               {calloutStats.length === 0 && (
                 <div className="card-sub">No casts match the current filter.</div>
               )}
@@ -1018,7 +1670,9 @@ export default function UtilityIntelligence({
                       className={`clickable-row ${isActive ? 'active-row' : ''}`}
                       onClick={() => {
                         if (isActive) {
-                          resetToAll();
+                          setSelectedPlayer('ALL');
+                          setSelectedAgent('ALL');
+                          setSelectedAbility('ALL');
                         } else {
                           setSelectedPlayer(row.player);
                           setSelectedAgent(row.agent);

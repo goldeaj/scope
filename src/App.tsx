@@ -7,16 +7,8 @@ import {
   LayoutDashboard,
   Radar,
 } from 'lucide-react';
-import {
-  Bar,
-  BarChart,
-  Cell,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import type { NavTab, ScopeDataset } from './types/scope';
+import OverviewDashboard from './components/OverviewDashboard';
 import UtilityIntelligence from './components/UtilityIntelligence';
 import OperatorProfiler from './components/OperatorProfiler';
 import MatchPrep from './components/MatchPrep';
@@ -86,33 +78,6 @@ export default function App() {
     });
   }, [data, selectedTeam, selectedMap, selectedSide, selectedPatch]);
 
-  const topAbilities = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const c of filteredCasts) {
-      counts.set(c.ability, (counts.get(c.ability) ?? 0) + 1);
-    }
-    return Array.from(counts.entries())
-      .map(([ability, count]) => ({
-        ability: formatLabel(ability),
-        count,
-      }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 8);
-  }, [filteredCasts]);
-
-  const opWinRate = useMemo(() => {
-    const decided = filteredOps.filter((o) => o.round_won !== null);
-    if (decided.length === 0) return null;
-    const wins = decided.filter((o) => o.round_won).length;
-    return Math.round((wins / decided.length) * 100);
-  }, [filteredOps]);
-
-  const highRatePct = useMemo(() => {
-    if (filteredCasts.length === 0) return 0;
-    const hz5 = filteredCasts.filter((c) => c.rate_hz === 5).length;
-    return Math.round((hz5 / filteredCasts.length) * 100);
-  }, [filteredCasts]);
-
   if (error) {
     return (
       <div className="center-screen">
@@ -170,6 +135,9 @@ export default function App() {
           {data.meta.series_count} series · {data.meta.games_count} valid maps
           <br />
           Cast positions are observed; landing zones are inferred.
+          <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.08)', fontSize: 10, opacity: 0.72, lineHeight: 1.4 }}>
+            Built with JetBrains WebStorm. SCOPE isn&apos;t endorsed by Riot Games and doesn&apos;t reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties.
+          </div>
         </div>
       </aside>
 
@@ -248,137 +216,19 @@ export default function App() {
 
         <main className="content">
           {activeTab === 'dashboard' && (
-            <>
-              <div className="page-header">
-                <h1>
-                  {selectedTeam === 'ALL' ? 'All Cloud9 Ecosystem Teams' : selectedTeam}
-                </h1>
-                <p>
-                  Live tactical telemetry extracted from official GRID feeds and
-                  3D ability spatial supplements.
-                </p>
-              </div>
-
-              <section className="kpi-grid">
-                <div className="card">
-                  <div className="kpi-label">Maps Analyzed</div>
-                  <div className="kpi-value">{filteredGames.length}</div>
-                  <div className="kpi-sub">Valid GRID games in current filter</div>
-                </div>
-
-                <div className="card">
-                  <div className="kpi-label">Observed Ability Casts</div>
-                  <div className="kpi-value">
-                    {filteredCasts.length.toLocaleString()}
-                  </div>
-                  <div className="kpi-sub">
-                    {highRatePct}% at 5 Hz precision (200 ms)
-                  </div>
-                </div>
-
-                <div className="card">
-                  <div className="kpi-label">Operator Rounds</div>
-                  <div className="kpi-value">{filteredOps.length}</div>
-                  <div className="kpi-sub">Equipped at freeze-time end</div>
-                </div>
-
-                <div className="card">
-                  <div className="kpi-label">Operator Round Win Rate</div>
-                  <div className="kpi-value">
-                    {opWinRate !== null ? `${opWinRate}%` : '—'}
-                  </div>
-                  <div className="kpi-sub">
-                    Sample: n = {filteredOps.length} Op player-rounds
-                  </div>
-                </div>
-              </section>
-
-              <section className="two-col">
-                <div className="card">
-                  <div className="card-title">Top Abilities Cast</div>
-                  <div className="card-sub">
-                    Observed in-round casts (n = {filteredCasts.length.toLocaleString()})
-                  </div>
-                  <div style={{ width: '100%', height: 280 }}>
-                    <ResponsiveContainer>
-                      <BarChart
-                        data={topAbilities}
-                        layout="vertical"
-                        margin={{ top: 4, right: 20, left: 24, bottom: 4 }}
-                      >
-                        <XAxis type="number" stroke="#8b95a7" fontSize={11} />
-                        <YAxis
-                          type="category"
-                          dataKey="ability"
-                          stroke="#eef2f8"
-                          fontSize={12}
-                          width={120}
-                        />
-                        <Tooltip
-                          contentStyle={{
-                            background: '#161a22',
-                            border: '1px solid #252c3a',
-                            borderRadius: 8,
-                            color: '#eef2f8',
-                          }}
-                        />
-                        <Bar dataKey="count" radius={[0, 6, 6, 0]}>
-                          {topAbilities.map((_, idx) => (
-                            <Cell
-                              key={idx}
-                              fill={idx === 0 ? '#3998ff' : '#2a5f9e'}
-                            />
-                          ))}
-                        </Bar>
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
-
-                <div className="card">
-                  <div className="card-title">Recent Maps in Sample</div>
-                  <div className="card-sub">
-                    Showing up to 8 maps matching your current filters
-                  </div>
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Date</th>
-                        <th>Map</th>
-                        <th>Matchup</th>
-                        <th>Score</th>
-                        <th>Patch</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredGames.slice(0, 8).map((g) => (
-                        <tr key={g.game_id}>
-                          <td>{g.date}</td>
-                          <td>
-                            <span className="badge accent">{g.map}</span>
-                          </td>
-                          <td>
-                            {g.team1_name} vs {g.team2_name}
-                          </td>
-                          <td>
-                            <strong>
-                              {g.team1_score}–{g.team2_score}
-                            </strong>
-                          </td>
-                          <td>
-                            <span className="badge">{g.patch}</span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            </>
+            <OverviewDashboard
+              games={filteredGames}
+              casts={filteredCasts}
+              opRounds={filteredOps}
+              selectedTeam={selectedTeam}
+              onSelectMap={setSelectedMap}
+              onNavigate={setActiveTab}
+            />
           )}
 
           {activeTab === 'utility' && (
             <UtilityIntelligence
+              games={filteredGames}
               casts={filteredCasts}
               mapBounds={data.map_bounds}
               selectedTeam={selectedTeam}

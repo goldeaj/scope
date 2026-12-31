@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
   Crosshair,
   Map as MapIcon,
   Maximize2,
+  RotateCcw,
   Shield,
   Swords,
   TrendingUp,
@@ -24,6 +27,7 @@ import {
   fetchValorantMaps,
   loadMapImage,
   makeProjector,
+  type ValorantMapCallout,
   type ValorantMapMeta,
 } from '../utils/valorantMaps';
 import {
@@ -43,9 +47,30 @@ interface OperatorProfilerProps {
   onSelectMap: (map: string) => void;
 }
 
+interface OpCluster {
+  sx: number;
+  sy: number;
+  count: number;
+  wins: number;
+  decided: number;
+  agent: string;
+  side: string;
+  sample: OperatorRound;
+}
+
+interface HoveredOp {
+  op: OperatorRound;
+  count: number;
+  wins: number;
+  decided: number;
+  callout: string;
+  xPct: number;
+  yPct: number;
+}
+
 const OP_CANVAS_SIZE = 600;
 const MIN_ZOOM = 1;
-const MAX_ZOOM = 4;
+const MAX_ZOOM = 8;
 
 function clampPan(pan: number, zoom: number, size: number): number {
   if (zoom <= 1) return 0;
@@ -59,6 +84,105 @@ function formatLabel(slug: string): string {
     .join(' ');
 }
 
+function formatCalloutName(c: ValorantMapCallout): string {
+  const sup = c.superRegionName.trim();
+  const reg = c.regionName.trim();
+  if (!sup || sup === 'Attacker Side' || sup === 'Defender Side') {
+    return sup ? `${sup.replace(' Side', '')} ${reg}` : reg;
+  }
+  if (reg.toLowerCase().startsWith(sup.toLowerCase())) return reg;
+  return `${sup} ${reg}`;
+}
+
+function getNearestCallout(
+  x: number,
+  y: number,
+  callouts: ValorantMapCallout[]
+): string {
+  if (callouts.length === 0) return 'Starting Position';
+  let best = callouts[0];
+  let bestDist = Infinity;
+  for (const c of callouts) {
+    const d = (c.location.x - x) ** 2 + (c.location.y - y) ** 2;
+    if (d < bestDist) {
+      bestDist = d;
+      best = c;
+    }
+  }
+  return formatCalloutName(best);
+}
+
+function buildOpClusters(
+  ops: OperatorRound[],
+  toScreen: (x: number, y: number) => { sx: number; sy: number },
+  mergeRadius: number
+): OpCluster[] {
+  const rSq = mergeRadius * mergeRadius;
+  const raw: Array<{
+    sumX: number;
+    sumY: number;
+    count: number;
+    wins: number;
+    decided: number;
+    agent: string;
+    side: string;
+    sample: OperatorRound;
+  }> = [];
+
+  for (const o of ops) {
+    if (o.x === null || o.y === null) continue;
+    const { sx, sy } = toScreen(o.x, o.y);
+    if (sx < -32 || sx > OP_CANVAS_SIZE + 32 || sy < -32 || sy > OP_CANVAS_SIZE + 32) {
+      continue;
+    }
+
+    let matched = false;
+    for (let i = 0; i < raw.length; i++) {
+      const g = raw[i];
+      if (g.agent !== o.agent || g.side !== o.side) continue;
+      const cx = g.sumX / g.count;
+      const cy = g.sumY / g.count;
+      if ((cx - sx) ** 2 + (cy - sy) ** 2 <= rSq) {
+        g.sumX += sx;
+        g.sumY += sy;
+        g.count += 1;
+        if (o.round_won !== null) {
+          g.decided += 1;
+          if (o.round_won) g.wins += 1;
+        }
+        matched = true;
+        break;
+      }
+    }
+
+    if (!matched) {
+      raw.push({
+        sumX: sx,
+        sumY: sy,
+        count: 1,
+        wins: o.round_won === true ? 1 : 0,
+        decided: o.round_won !== null ? 1 : 0,
+        agent: o.agent,
+        side: o.side,
+        sample: o,
+      });
+    }
+  }
+
+  return raw
+    .map((g) => ({
+      sx: g.sumX / g.count,
+      sy: g.sumY / g.count,
+      count: g.count,
+      wins: g.wins,
+      decided: g.decided,
+      agent: g.agent,
+      side: g.side,
+      sample: g.sample,
+    }))
+    .sort((a, b) => a.count - b.count);
+}
+
 export default function OperatorProfiler({
   opRounds,
   roundTotals,
@@ -70,15 +194,21 @@ export default function OperatorProfiler({
   onSelectMap,
 }: OperatorProfilerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const clustersRef = useRef<OpCluster[]>([]);
+
   const [valMaps, setValMaps] = useState<Record<string, ValorantMapMeta>>({});
   const [valAgents, setValAgents] = useState<Record<string, ValorantAgentAssets>>({});
   const [mapImage, setMapImage] = useState<HTMLImageElement | null>(null);
+  const [agentImageMap, setAgentImageMap] = useState<Record<string, HTMLImageElement>>({});
+
   const [showMinimap, setShowMinimap] = useState<boolean>(true);
   const [colorMode, setColorMode] = useState<'side' | 'outcome'>('outcome');
   const [selectedPlayer, setSelectedPlayer] = useState<string>('ALL');
+  const [selectedRound, setSelectedRound] = useState<string>('ALL');
 
   const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 });
   const [isDragging, setIsDragging] = useState(false);
+  const [hovered, setHovered] = useState<HoveredOp | null>(null);
   const dragStartRef = useRef<{ mx: number; my: number; panX: number; panY: number } | null>(null);
 
   useEffect(() => {
@@ -97,10 +227,45 @@ export default function OperatorProfiler({
     }
   }, [players, selectedPlayer]);
 
+  const availableRounds = useMemo(
+    () => Array.from(new Set(opRounds.map((o) => o.round))).sort((a, b) => a - b),
+    [opRounds]
+  );
+
   const filteredOps = useMemo(() => {
-    if (selectedPlayer === 'ALL') return opRounds;
-    return opRounds.filter((o) => o.player === selectedPlayer);
-  }, [opRounds, selectedPlayer]);
+    return opRounds.filter((o) => {
+      if (selectedPlayer !== 'ALL' && o.player !== selectedPlayer) return false;
+      if (selectedRound === 'EARLY' && ![2, 3, 14, 15].includes(o.round)) return false;
+      if (
+        selectedRound === 'GUN' &&
+        !((o.round >= 4 && o.round <= 12) || (o.round >= 16 && o.round <= 24))
+      ) {
+        return false;
+      }
+      if (selectedRound === 'OT' && o.round < 25) return false;
+      if (selectedRound.startsWith('NUM:') && o.round !== Number(selectedRound.slice(4))) {
+        return false;
+      }
+      return true;
+    });
+  }, [opRounds, selectedPlayer, selectedRound]);
+
+  const stepRound = (dir: -1 | 1) => {
+    if (availableRounds.length === 0) return;
+    if (!selectedRound.startsWith('NUM:')) {
+      const target = dir > 0 ? availableRounds[0] : availableRounds[availableRounds.length - 1];
+      setSelectedRound(`NUM:${target}`);
+      return;
+    }
+    const cur = Number(selectedRound.slice(4));
+    const idx = availableRounds.indexOf(cur);
+    const nextIdx = idx + dir;
+    if (nextIdx < 0 || nextIdx >= availableRounds.length) {
+      setSelectedRound('ALL');
+    } else {
+      setSelectedRound(`NUM:${availableRounds[nextIdx]}`);
+    }
+  };
 
   const totalScopeRounds = useMemo(() => {
     return roundTotals
@@ -114,12 +279,12 @@ export default function OperatorProfiler({
   }, [roundTotals, selectedTeam, selectedMap, selectedSide]);
 
   const opPresencePct = useMemo(() => {
-    if (selectedPatch !== 'ALL' || totalScopeRounds === 0) return null;
+    if (selectedPatch !== 'ALL' || selectedRound !== 'ALL' || totalScopeRounds === 0) return null;
     const uniqueTeamOpRounds = new Set(
       filteredOps.map((o) => `${o.game_id}|${o.round}|${o.team}`)
     ).size;
     return Math.round((uniqueTeamOpRounds / totalScopeRounds) * 100);
-  }, [filteredOps, totalScopeRounds, selectedPatch]);
+  }, [filteredOps, totalScopeRounds, selectedPatch, selectedRound]);
 
   const overallWinRate = useMemo(() => {
     const decided = filteredOps.filter((o) => o.round_won !== null);
@@ -264,6 +429,33 @@ export default function OperatorProfiler({
     [filteredOps, activeMap]
   );
 
+  // Preload official Agent portrait images for map pins
+  useEffect(() => {
+    if (Object.keys(valAgents).length === 0 || mapOps.length === 0) return;
+    let cancelled = false;
+    const uniqueAgents = Array.from(new Set(mapOps.map((o) => o.agent)));
+
+    Promise.all(
+      uniqueAgents.map(async (ag) => {
+        const url = getAgentIcon(valAgents, ag);
+        if (!url) return [ag, null] as const;
+        const img = await loadMapImage(url);
+        return [ag, img] as const;
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      const loaded: Record<string, HTMLImageElement> = {};
+      for (const [ag, img] of entries) {
+        if (img) loaded[ag] = img;
+      }
+      setAgentImageMap((prev) => ({ ...prev, ...loaded }));
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mapOps, valAgents]);
+
   const bounds = mapBounds[activeMap];
 
   const applyZoomAt = (nextZoomRaw: number, cx: number, cy: number) => {
@@ -288,7 +480,7 @@ export default function OperatorProfiler({
       const rect = canvas.getBoundingClientRect();
       const mx = ((e.clientX - rect.left) / rect.width) * OP_CANVAS_SIZE;
       const my = ((e.clientY - rect.top) / rect.height) * OP_CANVAS_SIZE;
-      const factor = e.deltaY < 0 ? 1.2 : 1 / 1.2;
+      const factor = e.deltaY < 0 ? 1.25 : 1 / 1.25;
       setView((prev) => {
         const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, prev.zoom * factor));
         if (nextZoom <= 1) return { zoom: 1, panX: 0, panY: 0 };
@@ -337,7 +529,7 @@ export default function OperatorProfiler({
 
     if (proj.mode === 'minimap' && mapImage && activeMapMeta) {
       ctx.save();
-      ctx.globalAlpha = 0.78;
+      ctx.globalAlpha = 0.82;
       ctx.drawImage(mapImage, proj.pad, proj.pad, proj.drawSize, proj.drawSize);
       ctx.restore();
     } else if (proj.mode === 'bounds') {
@@ -347,43 +539,89 @@ export default function OperatorProfiler({
     }
     ctx.restore();
 
-    for (const o of mapOps) {
-      if (o.x === null || o.y === null) continue;
-      const { sx, sy } = toScreen(o.x, o.y);
-      if (sx < -24 || sx > size + 24 || sy < -24 || sy > size + 24) continue;
+    // Cluster Operator starting positions cleanly & split on zoom
+    const mergeRadius = view.zoom >= 4.5 ? 8 : view.zoom >= 2.8 ? 14 : view.zoom >= 1.8 ? 20 : 26;
+    const clusters = buildOpClusters(mapOps, toScreen, mergeRadius);
+    clustersRef.current = clusters;
 
-      let color = '#3998ff';
+    for (const cl of clusters) {
+      let ringColor = '#3998ff';
       if (colorMode === 'outcome') {
-        color =
-          o.round_won === true
-            ? '#2dd4a4'
-            : o.round_won === false
-              ? '#f25f6b'
-              : '#8b95a7';
+        if (cl.decided === 0) {
+          ringColor = '#8a94a8';
+        } else {
+          const wr = cl.wins / cl.decided;
+          ringColor = wr >= 0.5 ? '#2dd4a4' : '#ff4655';
+        }
       } else {
-        color = o.side === 'attacker' ? '#f25f6b' : '#3998ff';
+        ringColor = cl.side === 'attacker' ? '#ff4655' : '#3998ff';
       }
 
-      const grad = ctx.createRadialGradient(sx, sy, 0, sx, sy, 18);
-      grad.addColorStop(0, `${color}66`);
-      grad.addColorStop(1, `${color}00`);
-      ctx.fillStyle = grad;
+      const badgeR = cl.count >= 5 ? 14 : cl.count >= 2 ? 12.5 : 11;
+
+      ctx.save();
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+      ctx.shadowBlur = 8;
+      ctx.fillStyle = '#0f131c';
       ctx.beginPath();
-      ctx.arc(sx, sy, 18, 0, Math.PI * 2);
+      ctx.arc(cl.sx, cl.sy, badgeR, 0, Math.PI * 2);
       ctx.fill();
+      ctx.shadowColor = 'transparent';
 
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1.6;
+      // Clip & draw Agent portrait inside circular badge
+      const agImg = agentImageMap[cl.agent];
+      if (agImg) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cl.sx, cl.sy, badgeR - 1.5, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.drawImage(
+          agImg,
+          cl.sx - badgeR + 1.5,
+          cl.sy - badgeR + 1.5,
+          (badgeR - 1.5) * 2,
+          (badgeR - 1.5) * 2
+        );
+        ctx.restore();
+      } else {
+        ctx.fillStyle = '#eef2f8';
+        ctx.font = '700 9px "Space Grotesk", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(cl.agent.slice(0, 2).toUpperCase(), cl.sx, cl.sy + 0.5);
+      }
+
+      // Colored tactical ring (Win/Loss or Side)
+      ctx.strokeStyle = ringColor;
+      ctx.lineWidth = 2.2;
       ctx.beginPath();
-      ctx.arc(sx, sy, 5, 0, Math.PI * 2);
+      ctx.arc(cl.sx, cl.sy, badgeR, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.beginPath();
-      ctx.moveTo(sx - 8, sy);
-      ctx.lineTo(sx + 8, sy);
-      ctx.moveTo(sx, sy - 8);
-      ctx.lineTo(sx, sy + 8);
-      ctx.stroke();
+      // Count pill when multiple Op rounds stack at this spot
+      if (cl.count > 1) {
+        const countTxt = String(cl.count);
+        ctx.font = '700 8.5px "JetBrains Mono", monospace';
+        const tw = ctx.measureText(countTxt).width;
+        const pw = Math.max(14, tw + 6);
+        const ph = 13;
+        const px = cl.sx + badgeR * 0.42;
+        const py = cl.sy + badgeR * 0.36;
+
+        ctx.fillStyle = ringColor;
+        ctx.beginPath();
+        ctx.roundRect(px, py, pw, ph, 6);
+        ctx.fill();
+        ctx.strokeStyle = '#0a0d12';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        ctx.fillStyle = '#0a0d12';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(countTxt, px + pw / 2, py + ph / 2 + 0.5);
+      }
+      ctx.restore();
     }
 
     if (proj.mode === 'minimap' && activeMapMeta) {
@@ -406,10 +644,20 @@ export default function OperatorProfiler({
     ctx.textAlign = 'left';
     const hint =
       view.zoom > 1
-        ? `ZOOM ${Math.round(view.zoom * 100)}% · DRAG TO PAN`
-        : `FREEZE-TIME END POSITIONS (n = ${mapOps.length}) · SCROLL TO ZOOM`;
+        ? `ZOOM ${Math.round(view.zoom * 100)}% · DRAG TO PAN · HOVER ANY ICON`
+        : `FREEZE-TIME END POSITIONS (n = ${mapOps.length}) · SCROLL TO ZOOM · HOVER TO INSPECT`;
     ctx.fillText(`${activeMap.toUpperCase()}  ·  ${hint}`, 14, size - 10);
-  }, [bounds, mapOps, colorMode, activeMap, showMinimap, activeMapMeta, mapImage, view]);
+  }, [
+    bounds,
+    mapOps,
+    colorMode,
+    activeMap,
+    showMinimap,
+    activeMapMeta,
+    mapImage,
+    agentImageMap,
+    view,
+  ]);
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (view.zoom <= 1) return;
@@ -420,21 +668,59 @@ export default function OperatorProfiler({
     const my = ((e.clientY - rect.top) / rect.height) * OP_CANVAS_SIZE;
     dragStartRef.current = { mx, my, panX: view.panX, panY: view.panY };
     setIsDragging(true);
+    setHovered(null);
   };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const start = dragStartRef.current;
-    if (!start || !canvasRef.current) return;
-    const rect = canvasRef.current.getBoundingClientRect();
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
     const mx = ((e.clientX - rect.left) / rect.width) * OP_CANVAS_SIZE;
     const my = ((e.clientY - rect.top) / rect.height) * OP_CANVAS_SIZE;
-    const nextPanX = start.panX + (mx - start.mx);
-    const nextPanY = start.panY + (my - start.my);
-    setView((prev) => ({
-      ...prev,
-      panX: clampPan(nextPanX, prev.zoom, OP_CANVAS_SIZE),
-      panY: clampPan(nextPanY, prev.zoom, OP_CANVAS_SIZE),
-    }));
+
+    const start = dragStartRef.current;
+    if (start) {
+      const nextPanX = start.panX + (mx - start.mx);
+      const nextPanY = start.panY + (my - start.my);
+      setView((prev) => ({
+        ...prev,
+        panX: clampPan(nextPanX, prev.zoom, OP_CANVAS_SIZE),
+        panY: clampPan(nextPanY, prev.zoom, OP_CANVAS_SIZE),
+      }));
+      return;
+    }
+
+    const clusters = clustersRef.current;
+    if (clusters.length === 0) return;
+
+    let closest: OpCluster | null = null;
+    let bestDistSq = 18 * 18;
+    for (let i = clusters.length - 1; i >= 0; i--) {
+      const cl = clusters[i];
+      const dSq = (cl.sx - mx) ** 2 + (cl.sy - my) ** 2;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        closest = cl;
+      }
+    }
+
+    if (closest && closest.sample.x !== null && closest.sample.y !== null) {
+      setHovered({
+        op: closest.sample,
+        count: closest.count,
+        wins: closest.wins,
+        decided: closest.decided,
+        callout: getNearestCallout(
+          closest.sample.x,
+          closest.sample.y,
+          activeMapMeta?.callouts ?? []
+        ),
+        xPct: Math.min(76, Math.max(6, (mx / OP_CANVAS_SIZE) * 100)),
+        yPct: Math.min(82, Math.max(8, (my / OP_CANVAS_SIZE) * 100)),
+      });
+    } else {
+      setHovered(null);
+    }
   };
 
   const handleMouseUpOrLeave = () => {
@@ -443,6 +729,7 @@ export default function OperatorProfiler({
   };
 
   const primaryAwper = playerTable[0];
+  const isFiltered = selectedPlayer !== 'ALL' || selectedRound !== 'ALL';
 
   return (
     <div className="utility-layout">
@@ -545,6 +832,56 @@ export default function OperatorProfiler({
               </option>
             ))}
           </select>
+
+          <div className="round-stepper">
+            <button
+              type="button"
+              className="stepper-btn"
+              onClick={() => stepRound(-1)}
+              title="Previous Round"
+            >
+              <ChevronLeft size={14} />
+            </button>
+            <select
+              className="select-input"
+              value={selectedRound}
+              onChange={(e) => setSelectedRound(e.target.value)}
+            >
+              <option value="ALL">All Rounds ({availableRounds.length})</option>
+              <optgroup label="Round Phases">
+                <option value="EARLY">Early / Bonus (Rd 2–3, 14–15)</option>
+                <option value="GUN">Gun Rounds (Rd 4–12, 16–24)</option>
+                <option value="OT">Overtime (Rd 25+)</option>
+              </optgroup>
+              <optgroup label="Specific Round">
+                {availableRounds.map((r) => (
+                  <option key={r} value={`NUM:${r}`}>
+                    Round {r}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+            <button
+              type="button"
+              className="stepper-btn"
+              onClick={() => stepRound(1)}
+              title="Next Round"
+            >
+              <ChevronRight size={14} />
+            </button>
+          </div>
+
+          {isFiltered && (
+            <button
+              className="toggle-chip"
+              onClick={() => {
+                setSelectedPlayer('ALL');
+                setSelectedRound('ALL');
+              }}
+            >
+              <RotateCcw size={12} /> Show All
+            </button>
+          )}
         </div>
 
         <div className="toggle-group">
@@ -558,13 +895,13 @@ export default function OperatorProfiler({
             className={`toggle-chip ${colorMode === 'outcome' ? 'active' : ''}`}
             onClick={() => setColorMode('outcome')}
           >
-            <TrendingUp size={13} /> Color by Win / Loss
+            <TrendingUp size={13} /> Ring: Win / Loss
           </button>
           <button
             className={`toggle-chip ${colorMode === 'side' ? 'active' : ''}`}
             onClick={() => setColorMode('side')}
           >
-            <Shield size={13} /> Color by Attack / Defense
+            <Shield size={13} /> Ring: Atk / Def
           </button>
         </div>
       </div>
@@ -579,8 +916,8 @@ export default function OperatorProfiler({
               </div>
               <div className="card-sub">
                 {colorMode === 'outcome'
-                  ? 'Green = Round Won · Red = Round Lost (observed at barrier drop)'
-                  : 'Blue = Defense Op · Red = Attack Op (observed at barrier drop)'}
+                  ? 'Green ring = ≥50% Win · Red ring = Loss (barrier drop)'
+                  : 'Blue ring = Defense Op · Red ring = Attack Op (barrier drop)'}
               </div>
             </div>
             <span className="badge accent">n = {mapOps.length} Op rds</span>
@@ -591,12 +928,15 @@ export default function OperatorProfiler({
               ref={canvasRef}
               className="tactical-canvas"
               style={{
-                cursor: view.zoom > 1 ? (isDragging ? 'grabbing' : 'grab') : 'default',
+                cursor: view.zoom > 1 ? (isDragging ? 'grabbing' : 'grab') : 'crosshair',
               }}
               onMouseDown={handleMouseDown}
               onMouseMove={handleMouseMove}
               onMouseUp={handleMouseUpOrLeave}
-              onMouseLeave={handleMouseUpOrLeave}
+              onMouseLeave={() => {
+                handleMouseUpOrLeave();
+                setHovered(null);
+              }}
             />
 
             <div className="zoom-controls">
@@ -604,7 +944,7 @@ export default function OperatorProfiler({
                 className="zoom-btn"
                 title="Zoom In"
                 onClick={() =>
-                  applyZoomAt(view.zoom * 1.35, OP_CANVAS_SIZE / 2, OP_CANVAS_SIZE / 2)
+                  applyZoomAt(view.zoom * 1.45, OP_CANVAS_SIZE / 2, OP_CANVAS_SIZE / 2)
                 }
                 disabled={view.zoom >= MAX_ZOOM}
               >
@@ -615,7 +955,7 @@ export default function OperatorProfiler({
                 className="zoom-btn"
                 title="Zoom Out"
                 onClick={() =>
-                  applyZoomAt(view.zoom / 1.35, OP_CANVAS_SIZE / 2, OP_CANVAS_SIZE / 2)
+                  applyZoomAt(view.zoom / 1.45, OP_CANVAS_SIZE / 2, OP_CANVAS_SIZE / 2)
                 }
                 disabled={view.zoom <= MIN_ZOOM}
               >
@@ -631,6 +971,46 @@ export default function OperatorProfiler({
                 </button>
               )}
             </div>
+
+            {hovered && !isDragging && (
+              <div
+                className="canvas-tooltip"
+                style={{ left: `${hovered.xPct}%`, top: `${hovered.yPct}%` }}
+              >
+                <div className="ct-head">
+                  <span className="ability-cell" style={{ gap: 6 }}>
+                    {getAgentIcon(valAgents, hovered.op.agent) && (
+                      <img
+                        src={getAgentIcon(valAgents, hovered.op.agent)!}
+                        alt={hovered.op.agent}
+                        className="agent-avatar"
+                      />
+                    )}
+                    <strong>{hovered.op.player}</strong>
+                  </span>
+                  <span>{formatLabel(hovered.op.agent)}</span>
+                </div>
+                <div className="ct-ability" style={{ marginTop: 5 }}>
+                  {hovered.count > 1
+                    ? `${hovered.count} Op Rounds · ${
+                        hovered.decided > 0
+                          ? `${Math.round((hovered.wins / hovered.decided) * 100)}% Win`
+                          : '—'
+                      }`
+                    : `Operator · ${
+                        hovered.op.round_won === true
+                          ? 'Won'
+                          : hovered.op.round_won === false
+                            ? 'Lost'
+                            : '—'
+                      } · ${hovered.op.loadout_value.toLocaleString()} cr`}
+                </div>
+                <div className="ct-meta">
+                  {hovered.callout} · {hovered.op.side === 'defender' ? 'Defense' : 'Attack'}
+                  {hovered.count === 1 ? ` · Rd ${hovered.op.round}` : ''}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 

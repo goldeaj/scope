@@ -22,3 +22,9 @@ Built for the **Sky's The Limit 2026: Cloud9 × JetBrains Hackathon**, **SCOPE**
    - `STL_DATA_DIR=/path/to/stl-hackathon-2026-grid-starter python scripts/extract_grid_data.py`
 2. Run the app:
    - `npm install && npm run dev`
+
+## Built With JetBrains & Legal Notice
+
+- **JetBrains Tooling:** Developed in **JetBrains WebStorm** (TypeScript, React, Vite, and integrated Python extraction workflow).
+- **Third-Party Assets:** Optional minimap transforms and ability/agent icons are fetched client-side at runtime from the community-maintained `valorant-api.com` endpoint with an automatic geometric GRID-bounds fallback; no Riot or GRID assets are committed to this repository.
+- **Riot Games Disclaimer:** SCOPE isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.

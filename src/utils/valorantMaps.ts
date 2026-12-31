@@ -84,7 +84,6 @@ export function loadMapImage(url: string): Promise<HTMLImageElement | null> {
   }
   return new Promise((resolve) => {
     const img = new Image();
-    img.crossOrigin = 'anonymous';
     img.onload = () => {
       imageCache.set(url, img);
       resolve(img);

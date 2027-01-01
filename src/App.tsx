@@ -30,8 +30,9 @@ export default function App() {
   const [selectedPatch, setSelectedPatch] = useState<string>('ALL');
 
   useEffect(() => {
-    fetch('/data/scope_data.json')
-      .then((res) => {
+    fetch(`${import.meta.env.BASE_URL}data/scope_data.json`)
+
+        .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       })

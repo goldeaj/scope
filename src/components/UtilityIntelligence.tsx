@@ -904,20 +904,25 @@ export default function UtilityIntelligence({
 
     if (showHeatmap && visibleCasts.length > 0) {
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      const baseRadius = visibleCasts.length > 500 ? 15 : 21;
+      ctx.fillStyle = "rgba(8, 12, 20, 0.50)";
+      ctx.fillRect(0, 0, size, size);
+
+      ctx.globalCompositeOperation = "screen";
+      const baseRadius = visibleCasts.length > 500 ? 28 : 36;
       const radius = baseRadius / Math.pow(view.zoom, 0.45);
-      const alpha = Math.max(0.025, Math.min(0.18, 12 / Math.sqrt(visibleCasts.length)));
+      const alpha = Math.max(0.14, Math.min(0.45, 22 / Math.sqrt(visibleCasts.length)));
 
       for (const c of visibleCasts) {
         const { px, py } = proj.toCanvas(c.x, c.y);
         const grad = ctx.createRadialGradient(px, py, 0, px, py, radius);
-        if (c.side === 'attacker') {
-          grad.addColorStop(0, `rgba(232, 91, 100, ${alpha})`);
-          grad.addColorStop(1, 'rgba(232, 91, 100, 0)');
+        if (c.side === "attacker") {
+          grad.addColorStop(0, `rgba(251, 113, 133, ${alpha})`);
+          grad.addColorStop(0.5, `rgba(232, 91, 100, ${alpha * 0.45})`);
+          grad.addColorStop(1, "rgba(232, 91, 100, 0)");
         } else {
-          grad.addColorStop(0, `rgba(100, 226, 200, ${alpha})`);
-          grad.addColorStop(1, 'rgba(100, 226, 200, 0)');
+          grad.addColorStop(0, `rgba(45, 212, 191, ${alpha})`);
+          grad.addColorStop(0.5, `rgba(100, 226, 200, ${alpha * 0.45})`);
+          grad.addColorStop(1, "rgba(100, 226, 200, 0)");
         }
         ctx.fillStyle = grad;
         ctx.beginPath();
@@ -937,86 +942,86 @@ export default function UtilityIntelligence({
       proj.toUnitVector,
       mergeRadius
     );
-    clustersRef.current = clusters;
+    clustersRef.current = showHeatmap ? [] : clusters;
 
-    // Layer 1: In-game Smoke Spheres & Clean Utility Placement Markers
-    if (showUtilityZones) {
-      const showNonSmokeChips = clusters.length <= 16 || view.zoom >= 1.8;
-      for (const cl of clusters) {
-        const isSmoke = isSmokeAbility(cl.ability);
-        const offset = (isSmoke ? 32 : 28) * Math.sqrt(view.zoom);
-        const ux = cl.sx + cl.ux * offset;
-        const uy = cl.sy + cl.uy * offset;
-        const abImg = abilityImageMap[`${cl.agent}|${cl.ability}`];
+    if (!showHeatmap) {
+      if (showUtilityZones) {
+        const showNonSmokeChips = clusters.length <= 16 || view.zoom >= 1.8;
+        for (const cl of clusters) {
+          const isSmoke = isSmokeAbility(cl.ability);
+          const offset = (isSmoke ? 32 : 28) * Math.sqrt(view.zoom);
+          const ux = cl.sx + cl.ux * offset;
+          const uy = cl.sy + cl.uy * offset;
+          const abImg = abilityImageMap[`${cl.agent}|${cl.ability}`];
 
-        if (isSmoke) {
-          const domeR = (14 + Math.min(6, Math.sqrt(cl.count))) * Math.pow(view.zoom, 0.35);
-          ctx.save();
-          ctx.fillStyle = 'rgba(24, 26, 32, 0.78)';
-          ctx.beginPath();
-          ctx.arc(ux, uy, domeR, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle =
-            cl.side === 'attacker'
-              ? 'rgba(232, 91, 100, 0.4)'
-              : 'rgba(100, 226, 200, 0.4)';
-          ctx.lineWidth = 1.1;
-          ctx.stroke();
-          ctx.restore();
-        } else if (markerStyle === 'observer' && abImg && showNonSmokeChips) {
-          ctx.save();
-          ctx.fillStyle = 'rgba(18, 24, 26, 0.88)';
-          ctx.beginPath();
-          ctx.arc(ux, uy, 8, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle =
-            cl.side === 'attacker'
-              ? 'rgba(232, 91, 100, 0.55)'
-              : 'rgba(100, 226, 200, 0.55)';
-          ctx.lineWidth = 1;
-          ctx.stroke();
-          ctx.drawImage(abImg, ux - 5, uy - 5, 10, 10);
-          ctx.restore();
+          if (isSmoke) {
+            const domeR = (14 + Math.min(6, Math.sqrt(cl.count))) * Math.pow(view.zoom, 0.35);
+            ctx.save();
+            ctx.fillStyle = "rgba(24, 26, 32, 0.78)";
+            ctx.beginPath();
+            ctx.arc(ux, uy, domeR, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle =
+              cl.side === "attacker"
+                ? "rgba(232, 91, 100, 0.4)"
+                : "rgba(100, 226, 200, 0.4)";
+            ctx.lineWidth = 1.1;
+            ctx.stroke();
+            ctx.restore();
+          } else if (markerStyle === "observer" && abImg && showNonSmokeChips) {
+            ctx.save();
+            ctx.fillStyle = "rgba(18, 24, 26, 0.88)";
+            ctx.beginPath();
+            ctx.arc(ux, uy, 8, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle =
+              cl.side === "attacker"
+                ? "rgba(232, 91, 100, 0.55)"
+                : "rgba(100, 226, 200, 0.55)";
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.drawImage(abImg, ux - 5, uy - 5, 10, 10);
+            ctx.restore();
+          }
         }
       }
-    }
 
-    // Layer 2: Observer Teardrop Agent Tokens OR Clean Ability Badges
-    for (const cl of clusters) {
-      const badgeR = cl.count >= 10 ? 12.5 : cl.count >= 3 ? 11.2 : 10;
-      if (markerStyle === 'observer') {
-        drawObserverTeardrop(
-          ctx,
-          cl.sx,
-          cl.sy,
-          cl.ux,
-          cl.uy,
-          badgeR,
-          cl.side,
-          agentImageMap[cl.agent],
-          cl.agent.slice(0, 2).toUpperCase(),
-          cl.count
-        );
-      } else {
-        const isAtk = cl.side === 'attacker';
-        const ringColor = isAtk ? '#e85b64' : '#64e2c8';
-        const abImg = abilityImageMap[`${cl.agent}|${cl.ability}`];
-        ctx.save();
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-        ctx.shadowBlur = 6;
-        ctx.fillStyle = '#121720';
-        ctx.beginPath();
-        ctx.arc(cl.sx, cl.sy, badgeR, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.shadowColor = 'transparent';
-        ctx.strokeStyle = ringColor;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-        if (abImg) {
-          const s = badgeR * 1.25;
-          ctx.drawImage(abImg, cl.sx - s / 2, cl.sy - s / 2, s, s);
+      for (const cl of clusters) {
+        const badgeR = cl.count >= 10 ? 12.5 : cl.count >= 3 ? 11.2 : 10;
+        if (markerStyle === "observer") {
+          drawObserverTeardrop(
+            ctx,
+            cl.sx,
+            cl.sy,
+            cl.ux,
+            cl.uy,
+            badgeR,
+            cl.side,
+            agentImageMap[cl.agent],
+            cl.agent.slice(0, 2).toUpperCase(),
+            cl.count
+          );
+        } else {
+          const isAtk = cl.side === "attacker";
+          const ringColor = isAtk ? "#e85b64" : "#64e2c8";
+          const abImg = abilityImageMap[`${cl.agent}|${cl.ability}`];
+          ctx.save();
+          ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+          ctx.shadowBlur = 6;
+          ctx.fillStyle = "#121720";
+          ctx.beginPath();
+          ctx.arc(cl.sx, cl.sy, badgeR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.shadowColor = "transparent";
+          ctx.strokeStyle = ringColor;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          if (abImg) {
+            const s = badgeR * 1.25;
+            ctx.drawImage(abImg, cl.sx - s / 2, cl.sy - s / 2, s, s);
+          }
+          ctx.restore();
         }
-        ctx.restore();
       }
     }
 
@@ -1375,7 +1380,7 @@ export default function UtilityIntelligence({
                       : 'Observer Tactical Minimap'}
                 </div>
                 <div className="card-sub" style={{ marginBottom: 0 }}>
-                  Teal = Defense · Coral = Attack · Pointer = Facing · Dark spheres = Smokes
+                  {showHeatmap ? "Teal = Defense density · Coral = Attack density" : "Teal = Defense · Coral = Attack · Pointer = Facing · Dark spheres = Smokes"}
                 </div>
               </div>
             </div>

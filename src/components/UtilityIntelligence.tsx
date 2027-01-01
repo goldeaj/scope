@@ -376,14 +376,17 @@ export default function UtilityIntelligence({
     return mapCounts[0]?.[0] ?? Object.keys(mapBounds)[0] ?? '';
   }, [selectedMap, mapBounds, mapCounts]);
 
-  useEffect(() => {
+  const resetKey = `${activeMap}:${selectedTeam}`;
+  const [prevResetKey, setPrevResetKey] = useState(resetKey);
+  if (prevResetKey !== resetKey) {
+    setPrevResetKey(resetKey);
     setView({ zoom: 1, panX: 0, panY: 0 });
     setSelectedGameId('ALL');
     setSelectedRound('ALL');
     setLocalSide('ALL');
     setFocusedZone(null);
     setCursorCallout('');
-  }, [activeMap, selectedTeam]);
+  }
 
   const activeMapMeta = valMaps[activeMap.toLowerCase()] ?? null;
   const bounds = mapBounds[activeMap];
@@ -391,7 +394,7 @@ export default function UtilityIntelligence({
   useEffect(() => {
     let cancelled = false;
     if (!activeMapMeta) {
-      setMapImage(null);
+      Promise.resolve().then(() => { if (!cancelled) setMapImage(null); });
       return;
     }
     loadMapImage(activeMapMeta.displayIcon).then((img) => {

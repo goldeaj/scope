@@ -5,7 +5,6 @@ import {
   Filter,
   Flame,
   LayoutDashboard,
-  Radar,
 } from 'lucide-react';
 import type { NavTab, ScopeDataset } from './types/scope';
 import OverviewDashboard from './components/OverviewDashboard';
@@ -105,11 +104,36 @@ export default function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark">
-            <Radar size={18} />
+          <div className="brand-mark" title="Cloud9 · SCOPE">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-label="Cloud9">
+              <path
+                d="M12 3a9 9 0 0 0-8.66 11.45A6.5 6.5 0 0 1 12 6.5a6.5 6.5 0 0 1 6.45 5.75A9 9 0 0 0 12 3Z"
+                fill="#00AEEF"
+              />
+              <path
+                d="M19.5 14.2a5.5 5.5 0 0 1-7.5 5.1 6.5 6.5 0 0 1-6.2-4.65A5.5 5.5 0 0 0 12 18.5a5.5 5.5 0 0 0 7.5-4.3Z"
+                fill="#64E2C8"
+              />
+            </svg>
           </div>
           <div>
-            <div className="brand-title">SCOPE</div>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              <div className="brand-title">SCOPE</div>
+              <span style={{
+                fontSize: 9,
+                fontWeight: 700,
+                letterSpacing: "0.06em",
+                textTransform: "uppercase",
+                padding: "2px 6px",
+                borderRadius: 999,
+                background: "rgba(0, 174, 239, 0.14)",
+                border: "1px solid rgba(0, 174, 239, 0.35)",
+                color: "#7dd3fc",
+                whiteSpace: "nowrap",
+              }}>
+                Cloud9 × JetBrains
+              </span>
+            </div>
             <div className="brand-sub">Cloud9 Tactical Scouting</div>
           </div>
         </div>
@@ -143,59 +167,101 @@ export default function App() {
 
       <div className="main-area">
         <header className="topbar">
-          <div className="filter-group">
-            <span className="filter-label">
+          <div className="filter-group" style={{ gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+            <span className="filter-label" style={{ alignSelf: "center", marginRight: 2 }}>
               <Filter size={14} /> Filters
             </span>
 
-            <select
-              className="select-input"
-              value={selectedTeam}
-              onChange={(e) => setSelectedTeam(e.target.value)}
-            >
-              <option value="ALL">All Teams ({data.meta.teams.length})</option>
-              {data.meta.teams.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
+            <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 10, fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase", color: selectedTeam !== "ALL" ? "#64e2c8" : "#8b95a5" }}>
+              Team
+              <select
+                className="select-input"
+                value={selectedTeam}
+                onChange={(e) => setSelectedTeam(e.target.value)}
+                style={selectedTeam !== "ALL" ? { borderColor: "rgba(100, 226, 200, 0.55)" } : undefined}
+              >
+                <option value="ALL">All Teams ({data.meta.teams.length})</option>
+                {data.meta.teams.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </label>
 
-            <select
-              className="select-input"
-              value={selectedMap}
-              onChange={(e) => setSelectedMap(e.target.value)}
-            >
-              <option value="ALL">All Maps ({data.meta.maps.length})</option>
-              {data.meta.maps.map((m) => (
-                <option key={m} value={m}>
-                  {formatLabel(m)}
-                </option>
-              ))}
-            </select>
+            <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 10, fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase", color: selectedMap !== "ALL" ? "#64e2c8" : "#8b95a5" }}>
+              Map
+              <select
+                className="select-input"
+                value={selectedMap}
+                onChange={(e) => setSelectedMap(e.target.value)}
+                style={selectedMap !== "ALL" ? { borderColor: "rgba(100, 226, 200, 0.55)" } : undefined}
+              >
+                <option value="ALL">All Maps ({data.meta.maps.length})</option>
+                {data.meta.maps.map((m) => (
+                  <option key={m} value={m}>
+                    {formatLabel(m)}
+                  </option>
+                ))}
+              </select>
+            </label>
 
-            <select
-              className="select-input"
-              value={selectedSide}
-              onChange={(e) => setSelectedSide(e.target.value)}
-            >
-              <option value="ALL">Both Sides</option>
-              <option value="attacker">Attack</option>
-              <option value="defender">Defense</option>
-            </select>
+            <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 10, fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase", color: selectedSide !== "ALL" ? "#64e2c8" : "#8b95a5" }}>
+              Side
+              <select
+                className="select-input"
+                value={selectedSide}
+                onChange={(e) => setSelectedSide(e.target.value)}
+                style={selectedSide !== "ALL" ? { borderColor: "rgba(100, 226, 200, 0.55)" } : undefined}
+              >
+                <option value="ALL">Both Sides</option>
+                <option value="attacker">Attack</option>
+                <option value="defender">Defense</option>
+              </select>
+            </label>
 
-            <select
-              className="select-input"
-              value={selectedPatch}
-              onChange={(e) => setSelectedPatch(e.target.value)}
-            >
-              <option value="ALL">All Patches</option>
-              {data.meta.patches.map((p) => (
-                <option key={p} value={p}>
-                  Patch {p}
-                </option>
-              ))}
-            </select>
+            <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 10, fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase", color: selectedPatch !== "ALL" ? "#64e2c8" : "#8b95a5" }}>
+              Patch
+              <select
+                className="select-input"
+                value={selectedPatch}
+                onChange={(e) => setSelectedPatch(e.target.value)}
+                style={selectedPatch !== "ALL" ? { borderColor: "rgba(100, 226, 200, 0.55)" } : undefined}
+              >
+                <option value="ALL">All Patches</option>
+                {data.meta.patches.map((p) => (
+                  <option key={p} value={p}>
+                    Patch {p}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {(selectedTeam !== "ALL" || selectedMap !== "ALL" || selectedSide !== "ALL" || selectedPatch !== "ALL") && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedTeam("ALL");
+                  setSelectedMap("ALL");
+                  setSelectedSide("ALL");
+                  setSelectedPatch("ALL");
+                }}
+                style={{
+                  alignSelf: "flex-end",
+                  padding: "6px 10px",
+                  borderRadius: 6,
+                  border: "1px solid rgba(255,255,255,0.14)",
+                  background: "rgba(255,255,255,0.05)",
+                  color: "#cbd5e1",
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  height: 32,
+                }}
+              >
+                Reset
+              </button>
+            )}
           </div>
 
           <div className="evidence-pill">

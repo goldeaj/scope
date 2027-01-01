@@ -1812,3 +1812,60 @@ body,
   font-size: 12px;
   line-height: 1;
 }
+
+/* === SCOPE MINIMAL CARD & FILTER POLISH === */
+.filter-group {
+  padding: 12px 16px;
+  gap: 12px;
+  border-radius: 14px;
+  background: rgba(14, 19, 28, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.filter-label {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  gap: 6px;
+  color: rgba(226, 232, 240, 0.68);
+}
+
+.select-input {
+  min-height: 38px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  border-color: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.select-input:hover {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.select-input:focus {
+  border-color: rgba(100, 226, 200, 0.55);
+  box-shadow: 0 0 0 3px rgba(100, 226, 200, 0.12);
+}
+
+.card {
+  padding: 20px 22px;
+  border-radius: 16px;
+  background: rgba(13, 18, 27, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+}
+
+.card-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: #f1f5f9;
+}
+
+.card-sub {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: rgba(148, 163, 184, 0.88);
+}

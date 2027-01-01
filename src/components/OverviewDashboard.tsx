@@ -196,8 +196,292 @@ export default function OverviewDashboard({
     onNavigate('utility');
   };
 
+  const TEAM_LOGO_URLS: Record<string, string> = {
+    "100 thieves": "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/16/100_Thieves_logo.svg/1280px-100_Thieves_logo.svg.png?utm_source=en.wikipedia.org&utm_campaign=index&utm_content=thumbnail",
+    "2game esports": "https://images-platform.99static.com/Otf-rXqrVP6XEF0YyaFSWiqGRUs=/0x0:1500x1500/500x500/top/smart/99designs-contests-attachments/148/148179/attachment_148179867",
+    "cloud9": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f7/Cloud9_logo_c._2023.svg/960px-Cloud9_logo_c._2023.svg.png?utm_source=commons.wikimedia.org&utm_campaign=index&utm_content=thumbnail&_=20230417234659",
+    "cloud9 gc": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f7/Cloud9_logo_c._2023.svg/960px-Cloud9_logo_c._2023.svg.png?utm_source=commons.wikimedia.org&utm_campaign=index&utm_content=thumbnail&_=20230417234659",
+    "evil geniuses": "https://liquipedia.net/commons/images/7/74/Evil_Geniuses_2020_darkmode.png",
+    "furia": "https://images.seeklogo.com/logo-png/42/2/furia-esports-logo-png_seeklogo-428783.png",
+    "flyquest red": "https://distribution.faceit-cdn.net/images/0d6ba292-9c9d-4c06-b028-081c36761ec7.jpeg",
+    "g2 esports": "https://g2esports.com/cdn/shop/files/G2-Esports-2020-Logo_87bf0678-e67f-4834-8b09-e56137ffaa80.png?v=1641913940",
+    "mibr (1)": "https://mb.cision.com/Public/16839/3053270/b8bac933fea1ae80_800x800ar.png",
+    "nrg": "https://nrg.gg/cdn/shop/files/NRG_logo.jpg?v=1789524736",
+    "sentinels": "https://yt3.googleusercontent.com/0ALEe5LQfg9m6dR7zoip3eCtHY6Ffqx1XmKVUoRD2p9EzhF7nD_yGPhk6ClfwhTaogj8upSr=s176-c-k-c0x00ffffff-no-rj-mo",
+    "sen otters": "https://liquipedia.net/commons/images/thumb/5/50/SEN_Otters_allmode.png/600px-SEN_Otters_allmode.png",
+  };
+
+  const teamBadge = (name: string, alignRight = false) => {
+    const clean = (name || "TM").trim();
+    const key = clean.toLowerCase();
+    const remoteUrl = TEAM_LOGO_URLS[key];
+    const parts = clean.split(/\s+/).filter(Boolean);
+    const code = (parts.length > 1 ? parts[0][0] + parts[1][0] : clean.slice(0, 2)).toUpperCase();
+    let hash = 0;
+    for (let i = 0; i < clean.length; i++) hash = (hash * 31 + clean.charCodeAt(i)) >>> 0;
+    const palette = ["#38bdf8", "#64e2c8", "#a78bfa", "#f59e0b", "#fb7185", "#34d399"];
+    const accent = palette[hash % palette.length];
+    return (
+      <span
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 6,
+          flexDirection: alignRight ? "row-reverse" : "row",
+        }}
+      >
+        {remoteUrl && (
+          <img
+            src={remoteUrl}
+            alt={`${clean} logo`}
+            width={26}
+            height={26}
+            referrerPolicy="no-referrer"
+            style={{ width: 26, height: 26, objectFit: "contain", borderRadius: 6, flexShrink: 0 }}
+            onError={(e) => {
+              const img = e.currentTarget;
+              img.style.display = "none";
+              const next = img.nextElementSibling as HTMLElement | null;
+              if (next) next.style.display = "inline-flex";
+            }}
+          />
+        )}
+        <span
+          aria-hidden="true"
+          style={{
+            display: remoteUrl ? "none" : "inline-flex",
+            width: 26,
+            height: 26,
+            borderRadius: 7,
+            alignItems: "center",
+            justifyContent: "center",
+            background: "rgba(255,255,255,0.06)",
+            border: `1px solid ${accent}`,
+            color: accent,
+            fontSize: 11,
+            fontWeight: 800,
+            flexShrink: 0,
+          }}
+        >
+          {code}
+        </span>
+      </span>
+    );
+  };
+
+  const readyReadsSeries = useMemo(() => {
+    const bySeries: Record<string, {
+      series_id: string;
+      date: string;
+      event: string;
+      team1_name: string;
+      team2_name: string;
+      maps: { game_id: string; map: string; team1_score: number; team2_score: number }[];
+    }> = {};
+    for (const g of games) {
+      if (!bySeries[g.series_id]) {
+        bySeries[g.series_id] = {
+          series_id: g.series_id,
+          date: g.date,
+          event: g.event,
+          team1_name: g.team1_name,
+          team2_name: g.team2_name,
+          maps: [],
+        };
+      }
+      bySeries[g.series_id].maps.push({
+        game_id: g.game_id,
+        map: g.map,
+        team1_score: g.team1_score,
+        team2_score: g.team2_score,
+      });
+    }
+    return Object.values(bySeries)
+      .sort((a, b) => (b.date || "").localeCompare(a.date || ""))
+      .slice(0, 6);
+  }, [games]);
+
+  const highSignalPresets = useMemo(() => {
+    const mapStats: Record<string, { map: string; casts: number; opRounds: number; games: number }> = {};
+    for (const g of games) {
+      if (!mapStats[g.map]) mapStats[g.map] = { map: g.map, casts: 0, opRounds: 0, games: 0 };
+      mapStats[g.map].games += 1;
+    }
+    for (const c of casts) {
+      if (!mapStats[c.map]) mapStats[c.map] = { map: c.map, casts: 0, opRounds: 0, games: 0 };
+      mapStats[c.map].casts += 1;
+    }
+    for (const o of opRounds) {
+      if (!mapStats[o.map]) mapStats[o.map] = { map: o.map, casts: 0, opRounds: 0, games: 0 };
+      mapStats[o.map].opRounds += 1;
+    }
+    return Object.values(mapStats)
+      .sort((a, b) => (b.casts + b.opRounds * 12) - (a.casts + a.opRounds * 12))
+      .slice(0, 3);
+  }, [games, casts, opRounds]);
+
   return (
     <div className="overview-layout">
+      {/* SCOPE_READY_READS_TABLE */}
+      <div className="card" style={{ marginBottom: 18, padding: "18px 22px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 14 }}>
+          <div className="card-title" style={{ fontSize: 17, fontWeight: 700, letterSpacing: "-0.02em" }}>
+            Read already
+          </div>
+          <span style={{ fontSize: 11.5, color: "#94a3b8" }}>
+            Click any map score to open Utility Intelligence
+          </span>
+        </div>
+
+        <div style={{ overflowX: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+            <thead>
+              <tr style={{
+                borderBottom: "1px solid rgba(255, 255, 255, 0.1)",
+                color: "rgba(148, 163, 184, 0.85)",
+                fontSize: 11,
+                textAlign: "left",
+                letterSpacing: "0.04em",
+              }}>
+                <th style={{ padding: "8px 12px 10px 4px", fontWeight: 500, width: 110 }}>Date</th>
+                <th style={{ padding: "8px 12px 10px", fontWeight: 500, width: "26%" }}>Event</th>
+                <th style={{ padding: "8px 12px 10px", fontWeight: 500 }}>Match</th>
+                <th style={{ padding: "8px 4px 10px 12px", fontWeight: 500, textAlign: "right", width: 170 }}>Maps</th>
+              </tr>
+            </thead>
+            <tbody>
+              {readyReadsSeries.map((ser) => (
+                <tr
+                  key={ser.series_id}
+                  style={{
+                    borderBottom: "1px solid rgba(255, 255, 255, 0.065)",
+                    transition: "background 120ms ease",
+                  }}
+                  onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(255, 255, 255, 0.035)"; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+                >
+                  <td style={{ padding: "14px 12px 14px 4px", color: "#cbd5e1", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums", verticalAlign: "top" }}>
+                    {ser.date ? ser.date.slice(0, 10) : "—"}
+                  </td>
+                  <td style={{ padding: "14px 12px", color: "#cbd5e1", verticalAlign: "top" }}>
+                    {ser.event || "Official GRID Series"}
+                  </td>
+                  <td style={{ padding: "14px 12px", verticalAlign: "top" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                        {teamBadge(ser.team1_name)}
+                        <span style={{ fontSize: 15, fontWeight: 800, color: "#f8fafc", letterSpacing: "-0.02em" }}>
+                          {ser.team1_name}
+                        </span>
+                      </span>
+                      <span style={{ color: "#64748b", fontWeight: 500, fontSize: 12, margin: "0 2px" }}>vs</span>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                        {teamBadge(ser.team2_name)}
+                        <span style={{ fontSize: 15, fontWeight: 800, color: "#f8fafc", letterSpacing: "-0.02em" }}>
+                          {ser.team2_name}
+                        </span>
+                      </span>
+                    </div>
+                    <div style={{ marginTop: 3, fontSize: 12, color: "rgba(148, 163, 184, 0.85)" }}>
+                      {ser.maps.length} {ser.maps.length === 1 ? "map" : "maps"} · {ser.event || "GRID Telemetry"}
+                    </div>
+                  </td>
+                  <td style={{ padding: "10px 4px 10px 12px", textAlign: "right", verticalAlign: "top" }}>
+                    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
+                      {ser.maps.map((m) => (
+                        <button
+                          key={m.game_id}
+                          type="button"
+                          onClick={() => {
+                            onSelectMap(m.map);
+                            onNavigate("utility");
+                          }}
+                          style={{
+                            background: "transparent",
+                            border: "1px solid transparent",
+                            borderRadius: 6,
+                            padding: "2px 6px",
+                            color: "#e2e8f0",
+                            fontSize: 12.5,
+                            fontVariantNumeric: "tabular-nums",
+                            cursor: "pointer",
+                            transition: "background 120ms ease, border-color 120ms ease, color 120ms ease",
+                          }}
+                          onMouseEnter={(e) => {
+                            e.currentTarget.style.background = "rgba(100, 226, 200, 0.12)";
+                            e.currentTarget.style.borderColor = "rgba(100, 226, 200, 0.35)";
+                            e.currentTarget.style.color = "#64e2c8";
+                          }}
+                          onMouseLeave={(e) => {
+                            e.currentTarget.style.background = "transparent";
+                            e.currentTarget.style.borderColor = "transparent";
+                            e.currentTarget.style.color = "#e2e8f0";
+                          }}
+                        >
+                          {formatLabel(m.map)} <strong style={{ color: m.team1_score >= m.team2_score ? "#64e2c8" : "#e2e8f0" }}>{m.team1_score}</strong>–<strong style={{ color: m.team2_score > m.team1_score ? "#64e2c8" : "#e2e8f0" }}>{m.team2_score}</strong>
+                        </button>
+                      ))}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {highSignalPresets.length > 0 && (
+        <div style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          flexWrap: "wrap",
+          padding: "12px 16px",
+          marginBottom: 18,
+          borderRadius: 14,
+          background: "rgba(13, 18, 27, 0.78)",
+          border: "1px solid rgba(100, 226, 200, 0.24)",
+        }}>
+          <span style={{
+            fontSize: 10,
+            fontWeight: 700,
+            letterSpacing: "0.08em",
+            textTransform: "uppercase",
+            color: "#64e2c8",
+            marginRight: 4,
+          }}>
+            Quick Jump · High-Signal Maps
+          </span>
+          {highSignalPresets.map((preset) => (
+            <button
+              key={preset.map}
+              type="button"
+              onClick={() => {
+                onSelectMap(preset.map);
+                onNavigate(preset.casts >= preset.opRounds * 10 ? "utility" : "operator");
+              }}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "6px 12px",
+                borderRadius: 999,
+                border: "1px solid rgba(255,255,255,0.12)",
+                background: "rgba(255,255,255,0.04)",
+                color: "#f1f5f9",
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              <span>{formatLabel(preset.map)}</span>
+              <span style={{ fontSize: 11, color: "#94a3b8", fontWeight: 500 }}>
+                {preset.casts.toLocaleString()} casts · {preset.opRounds} Op rds
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
       {/* Broadcast Hero Banner */}
       <div
         className="overview-hero"

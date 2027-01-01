@@ -662,6 +662,21 @@ export default function MatchPrep({
 
   return (
     <div className="prep-layout">
+      {/* SCOPED_SCRIM_DRILL_CARD */}
+      <div className="card" style={{ marginBottom: 18, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 16 }}>
+        <div>
+          <div className="card-title">Setup Volume vs. Filtered Pool</div>
+          <div className="card-sub">
+            {castsA.length.toLocaleString()} observed 5 Hz casts ({selectedTeam === "ALL" ? "All Teams" : selectedTeam} · {selectedMap === "ALL" ? "All Maps" : selectedMap}) · Cast origins observed; landing zones inferred.
+          </div>
+        </div>
+        <div>
+          <div className="card-title">Scrim Drill</div>
+          <div className="card-sub">
+            Replicate the highest-frequency opening utility in custom VOD review, check early rotation timing, and pair with Operator start positions.
+          </div>
+        </div>
+      </div>
       <div className="prep-header card">
         <div>
           <div className="hero-eyebrow" style={{ marginBottom: 4 }}>

@@ -530,7 +530,14 @@ export default function OperatorProfiler({
     if (proj.mode === 'minimap' && mapImage && activeMapMeta) {
       ctx.save();
       ctx.globalAlpha = 0.82;
-      ctx.drawImage(mapImage, proj.pad, proj.pad, proj.drawSize, proj.drawSize);
+      const inset = Math.round(size * 0.04);
+      const innerSize = size - inset * 2;
+      const scale = Math.min(innerSize / proj.drawSize, (innerSize - 14) / proj.drawSize);
+      const drawW = proj.drawSize * scale;
+      const drawH = proj.drawSize * scale;
+      const dx = (size - drawW) / 2;
+      const dy = inset + (innerSize - 14 - drawH) / 2;
+      ctx.drawImage(mapImage, dx, dy, drawW, drawH);
       ctx.restore();
     } else if (proj.mode === 'bounds') {
       ctx.strokeStyle = 'rgba(57, 152, 255, 0.24)';
@@ -545,6 +552,9 @@ export default function OperatorProfiler({
     clustersRef.current = clusters;
 
     for (const cl of clusters) {
+      const badgeR = cl.count >= 5 ? 14 : cl.count >= 2 ? 12.5 : 11;
+      cl.sx = Math.min(size - badgeR - 6, Math.max(badgeR + 6, cl.sx));
+      cl.sy = Math.min(size - badgeR - 6, Math.max(badgeR + 6, cl.sy));
       let ringColor = '#3998ff';
       if (colorMode === 'outcome') {
         if (cl.decided === 0) {
@@ -557,7 +567,6 @@ export default function OperatorProfiler({
         ringColor = cl.side === 'attacker' ? '#ff4655' : '#3998ff';
       }
 
-      const badgeR = cl.count >= 5 ? 14 : cl.count >= 2 ? 12.5 : 11;
 
       ctx.save();
       ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';

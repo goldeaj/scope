@@ -1869,3 +1869,8 @@ body,
   line-height: 1.45;
   color: rgba(148, 163, 184, 0.88);
 }
+
+.recharts-tooltip-wrapper .recharts-default-tooltip,
+.recharts-tooltip-wrapper .recharts-default-tooltip * {
+  color: #ffffff !important;
+}

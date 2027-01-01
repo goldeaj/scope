@@ -353,9 +353,17 @@ export default function OverviewDashboard({
               {readyReadsSeries.map((ser) => (
                 <tr
                   key={ser.series_id}
+                  onClick={() => {
+                    const firstMap = ser.maps[0]?.map;
+                    if (firstMap) {
+                      onSelectMap(firstMap);
+                      onNavigate("utility");
+                    }
+                  }}
                   style={{
                     borderBottom: "1px solid rgba(255, 255, 255, 0.065)",
                     transition: "background 120ms ease",
+                    cursor: "pointer",
                   }}
                   onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(255, 255, 255, 0.035)"; }}
                   onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
@@ -392,7 +400,8 @@ export default function OverviewDashboard({
                         <button
                           key={m.game_id}
                           type="button"
-                          onClick={() => {
+                          onClick={(e) => {
+                            e.stopPropagation();
                             onSelectMap(m.map);
                             onNavigate("utility");
                           }}

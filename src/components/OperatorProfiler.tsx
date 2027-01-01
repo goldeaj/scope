@@ -1044,7 +1044,7 @@ export default function OperatorProfiler({
                       borderRadius: 8,
                       color: '#eef2f8',
                     }}
-                  />
+                   itemStyle={{ color: '#ffffff' }} labelStyle={{ color: '#ffffff' }}/>
                   <Bar dataKey="rounds" radius={[6, 6, 0, 0]} barSize={46}>
                     <Cell fill="#3998ff" />
                     <Cell fill="#f25f6b" />

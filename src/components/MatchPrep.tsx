@@ -63,6 +63,8 @@ interface HoveredZone {
 }
 
 const CANVAS_SIZE = 560;
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 8;
 
 function formatLabel(slug: string): string {
   return slug
@@ -115,6 +117,16 @@ export default function MatchPrep({
   const [valAgents, setValAgents] = useState<Record<string, ValorantAgentAssets>>({});
   const [mapImage, setMapImage] = useState<HTMLImageElement | null>(null);
   const [hoveredZone, setHoveredZone] = useState<HoveredZone | null>(null);
+  const [zoom, setZoom] = useState<number>(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const dragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+  }>({ active: false, startX: 0, startY: 0, origX: 0, origY: 0, moved: false });
 
   const teams = useMemo(
     () => Array.from(new Set(allCasts.map((c) => c.team))).sort(),
@@ -161,6 +173,12 @@ export default function MatchPrep({
       }
     }
   }, [selectedTeam, teams, teamB]);
+
+  useEffect(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setHoveredZone(null);
+  }, [prepMap, teamA, teamB, scenario]);
 
   useEffect(() => {
     if (selectedMap !== 'ALL' && mapBounds[selectedMap]) {
@@ -405,13 +423,36 @@ export default function MatchPrep({
     ctx.fillStyle = '#0c1017';
     ctx.fillRect(0, 0, size, size);
 
+    ctx.save();
+    ctx.translate(size / 2 + pan.x, size / 2 + pan.y);
+    ctx.scale(zoom, zoom);
+    ctx.translate(-size / 2, -size / 2);
+
     const useMinimap = Boolean(activeMapMeta && mapImage);
-    const proj = makeProjector(size, useMinimap ? activeMapMeta : null, bounds);
+    const baseProj = makeProjector(size, useMinimap ? activeMapMeta : null, bounds);
+    const MAP_MARGIN = 44;
+    const innerSize = size - MAP_MARGIN * 2;
+    const proj =
+      baseProj.mode === 'minimap'
+        ? {
+            ...baseProj,
+            pad: MAP_MARGIN,
+            drawSize: innerSize,
+            toCanvas: (x: number, y: number) => {
+              const raw = baseProj.toCanvas(x, y);
+              const scale = innerSize / size;
+              return {
+                px: MAP_MARGIN + raw.px * scale,
+                py: MAP_MARGIN + raw.py * scale,
+              };
+            },
+          }
+        : baseProj;
 
     if (proj.mode === 'minimap' && mapImage) {
       ctx.save();
       ctx.globalAlpha = 0.9;
-      ctx.drawImage(mapImage, proj.pad, proj.pad, proj.drawSize, proj.drawSize);
+      ctx.drawImage(mapImage, MAP_MARGIN, MAP_MARGIN, innerSize, innerSize);
       ctx.restore();
     } else if (proj.mode === 'bounds') {
       ctx.strokeStyle = 'rgba(100, 226, 200, 0.25)';
@@ -466,7 +507,7 @@ export default function MatchPrep({
       const isClash = z.countA > 0 && z.countB > 0;
       const isHovered = hoveredZone?.data.zone === z.zone;
       const total = z.countA + z.countB;
-      const r = Math.min(20, Math.max(10, 9 + Math.sqrt(total) * 1.1));
+      const r = Math.min(16, Math.max(9, 8 + Math.sqrt(total) * 0.85));
 
       ctx.save();
       if (isClash) {
@@ -518,24 +559,90 @@ export default function MatchPrep({
       const label = z.zone.toUpperCase();
       const tw = ctx.measureText(label).width;
       ctx.fillStyle = 'rgba(10, 13, 19, 0.82)';
-      ctx.fillRect(z.sx - tw / 2 - 4, z.sy + r + 5, tw + 8, 14);
+      const labelY = Math.min(size - 18, z.sy + r + 4); ctx.fillRect(z.sx - tw / 2 - 4, labelY, tw + 8, 13);
       ctx.fillStyle = isClash ? '#f5b942' : '#d8e0ec';
-      ctx.fillText(label, z.sx, z.sy + r + 12.5);
+      const labelTextY = Math.min(size - 11.5, z.sy + r + 10.5); ctx.fillText(label, z.sx, labelTextY);
       ctx.restore();
     }
-  }, [bounds, activeMapMeta, mapImage, castsA, castsB, opsB, allZoneSummaries, hoveredZone]);
+    ctx.restore();
+  }, [bounds, activeMapMeta, mapImage, castsA, castsB, opsB, allZoneSummaries, hoveredZone, zoom, pan]);
+
+  const clampPan = (x: number, y: number, z: number) => {
+    const maxOffset = ((z - 1) * CANVAS_SIZE) * 0.65;
+    return {
+      x: Math.max(-maxOffset, Math.min(maxOffset, x)),
+      y: Math.max(-maxOffset, Math.min(maxOffset, y)),
+    };
+  };
+
+  const applyZoomAt = (nextZoom: number, clientX?: number, clientY?: number) => {
+    const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(nextZoom.toFixed(2))));
+    if (clamped === 1) {
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      return;
+    }
+    const canvas = canvasRef.current;
+    if (!canvas || clientX === undefined || clientY === undefined) {
+      setZoom(clamped);
+      setPan((p) => clampPan(p.x, p.y, clamped));
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    const sx = ((clientX - rect.left) / rect.width) * CANVAS_SIZE - CANVAS_SIZE / 2;
+    const sy = ((clientY - rect.top) / rect.height) * CANVAS_SIZE - CANVAS_SIZE / 2;
+    const ratio = clamped / zoom;
+    const nextX = sx - (sx - pan.x) * ratio;
+    const nextY = sy - (sy - pan.y) * ratio;
+    setZoom(clamped);
+    setPan(clampPan(nextX, nextY, clamped));
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.25 : 1 / 1.25;
+    applyZoomAt(zoom * factor, e.clientX, e.clientY);
+  };
+
+  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (zoom <= 1) return;
+    dragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: pan.x,
+      origY: pan.y,
+      moved: false,
+    };
+  };
+
+  const handleMouseUp = () => {
+    dragRef.current.active = false;
+  };
 
   const handleCanvasMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    const mx = ((e.clientX - rect.left) / rect.width) * CANVAS_SIZE;
-    const my = ((e.clientY - rect.top) / rect.height) * CANVAS_SIZE;
+    const sx = ((e.clientX - rect.left) / rect.width) * CANVAS_SIZE;
+    const sy = ((e.clientY - rect.top) / rect.height) * CANVAS_SIZE;
+
+    if (dragRef.current.active) {
+      const dx = e.clientX - dragRef.current.startX;
+      const dy = e.clientY - dragRef.current.startY;
+      if (Math.hypot(dx, dy) > 3) dragRef.current.moved = true;
+      setPan(clampPan(dragRef.current.origX + dx, dragRef.current.origY + dy, zoom));
+      setHoveredZone(null);
+      return;
+    }
+
+    const wx = (sx - CANVAS_SIZE / 2 - pan.x) / zoom + CANVAS_SIZE / 2;
+    const wy = (sy - CANVAS_SIZE / 2 - pan.y) / zoom + CANVAS_SIZE / 2;
 
     let closest: ZoneSummary | null = null;
-    let bestDist = 30;
+    let bestDist = 28 / Math.sqrt(zoom);
     for (const z of zoneNodesRef.current) {
-      const d = Math.hypot(z.sx - mx, z.sy - my);
+      const d = Math.hypot(z.sx - wx, z.sy - wy);
       if (d < bestDist) {
         bestDist = d;
         closest = z;
@@ -545,8 +652,8 @@ export default function MatchPrep({
     if (closest) {
       setHoveredZone({
         data: closest,
-        xPct: Math.min(64, Math.max(4, (mx / CANVAS_SIZE) * 100)),
-        yPct: Math.min(72, Math.max(6, (my / CANVAS_SIZE) * 100)),
+        xPct: Math.min(64, Math.max(4, (sx / CANVAS_SIZE) * 100)),
+        yPct: Math.min(72, Math.max(6, (sy / CANVAS_SIZE) * 100)),
       });
     } else {
       setHoveredZone(null);
@@ -665,12 +772,54 @@ export default function MatchPrep({
           </div>
 
           <div className="canvas-wrap" style={{ position: 'relative' }}>
+            <div className="canvas-zoom-controls no-print" role="group" aria-label="Map zoom controls">
+              <button
+                type="button"
+                className="zoom-btn"
+                onClick={() => applyZoomAt(zoom / 1.4)}
+                disabled={zoom <= MIN_ZOOM}
+                title="Zoom out"
+              >
+                −
+              </button>
+              <button
+                type="button"
+                className="zoom-readout"
+                onClick={() => applyZoomAt(1)}
+                title="Reset zoom"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                className="zoom-btn"
+                onClick={() => applyZoomAt(zoom * 1.4)}
+                disabled={zoom >= MAX_ZOOM}
+                title="Zoom in"
+              >
+                +
+              </button>
+            </div>
             <canvas
               ref={canvasRef}
               className="tactical-canvas"
-              style={{ cursor: hoveredZone ? 'pointer' : 'crosshair' }}
+              style={{
+                cursor: dragRef.current.active
+                  ? 'grabbing'
+                  : hoveredZone
+                    ? 'pointer'
+                    : zoom > 1
+                      ? 'grab'
+                      : 'crosshair',
+              }}
+              onWheel={handleWheel}
+              onMouseDown={handleMouseDown}
+              onMouseUp={handleMouseUp}
               onMouseMove={handleCanvasMove}
-              onMouseLeave={() => setHoveredZone(null)}
+              onMouseLeave={() => {
+                handleMouseUp();
+                setHoveredZone(null);
+              }}
             />
 
             {hoveredZone && (
